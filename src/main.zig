@@ -167,6 +167,7 @@ test {
     _ = @import("app/pictures.zig");
     _ = @import("app/history.zig");
     _ = @import("app/purge.zig");
+    _ = @import("views/perf_test.zig");
     _ = @import("app/storage.zig");
     _ = @import("design/components.zig");
     _ = @import("views/changes.zig");

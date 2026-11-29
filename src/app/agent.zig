@@ -402,7 +402,7 @@ fn onMessage(ctx: *anyopaque, conn: *rpc.Conn, msg: rpc.Incoming) void {
     if (msg.id) |id| conn.respondError(id, -32601, "Method not found");
 }
 
-fn update(a: *App, s: *Session, params: ?json.Value) void {
+pub fn update(a: *App, s: *Session, params: ?json.Value) void {
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
     const raw = json.get(params, "update");
