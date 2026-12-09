@@ -62,6 +62,7 @@ Thử không cần tài khoản: thêm agent giả `node tools/mock-acp.mjs`.
   của session (Claude Code, Codex)
 - Lịch sử dài mở nhanh (chỉ vẽ phần đang hiện); cuộn lên thì có nút ↓ về
   tin mới nhất
+- Bấm vào ảnh (trong prompt, câu trả lời, ô soạn) để xem ảnh lớn
 - Crash thì báo lỗi và ghi `crash.log` cạnh file state, lần mở sau báo lại
 - Settings → Storage: dọn session cũ của Claude Code, Codex, OpenCode
 - Giao diện sáng/tối, màu nhấn, cỡ chữ; MCP server, skill, mức sử dụng

@@ -56,3 +56,126 @@ test "a long transcript scrolls up from its end by the wheel" {
     // into view, take some of it; the rest moves the view.
     try std.testing.expect(end - now >= 300);
 }
+
+/// A window on a session of its own, the same as its twin's: one keeps
+/// its settled turns' boxes (`ui.memo`), one builds them every frame.
+const Twin = struct {
+    h: TH,
+    env: std.process.Environ.Map,
+    tester: ui.Tester,
+    keeps: bool,
+
+    fn init(w: *Twin, keeps: bool) !void {
+        const gpa = std.testing.allocator;
+        w.keeps = keeps;
+        w.env = .init(gpa);
+        const a = try ct.makeApp(gpa, &w.env);
+        w.h = .{ .a = a, .s = state.Session.create(gpa, 1, "x") };
+        a.active = w.h.s;
+        w.fill("one");
+        try w.tester.init(gpa, .init(&w.h, TH.view), .{ .width = 900, .height = 600, .theme = t.theme(), .dark = true });
+    }
+
+    fn deinit(w: *Twin) void {
+        w.tester.deinit();
+        w.h.a.active = null;
+        w.h.s.destroy();
+        ct.freeApp(w.h.a);
+        w.env.deinit();
+    }
+
+    /// Twelve turns, `word` said in each.
+    fn fill(w: *Twin, word: []const u8) void {
+        const th = &w.h.s.thread;
+        for (0..12) |i| {
+            var id: [16]u8 = undefined;
+            var say: [256]u8 = undefined;
+            th.apply(.{ .user_text = if (i % 2 == 0) "fix the report" else "see https://a.io/x and the tests" }, 0);
+            th.apply(.{ .tool_call = .{ .id = std.fmt.bufPrint(&id, "c{d}", .{i}) catch unreachable, .kind = "read", .status = "completed" } }, 0);
+            th.apply(.{ .text = std.fmt.bufPrint(&say, "## Done {s}\n\nI changed [it](https://a.io).\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```ts\nconst a = 1;\n```\n", .{word}) catch unreachable }, 0);
+        }
+        th.settle(1);
+    }
+};
+
+const Twins = struct {
+    kept: Twin,
+    built: Twin,
+
+    fn each(p: *Twins) [2]*Twin {
+        return .{ &p.kept, &p.built };
+    }
+
+    /// `n` frames, the pointer at (x, y), each painted alike.
+    fn frames(p: *Twins, n: usize) !void {
+        defer thread.keeps = true;
+        for (0..n) |_| {
+            for (p.each()) |w| {
+                thread.keeps = w.keeps;
+                w.tester.frame();
+            }
+            try p.same();
+        }
+    }
+
+    fn move(p: *Twins, x: f32, y: f32) !void {
+        defer thread.keeps = true;
+        for (p.each()) |w| {
+            thread.keeps = w.keeps;
+            w.tester.moveTo(x, y);
+        }
+        try p.frames(4);
+    }
+
+    fn same(p: *Twins) !void {
+        const x = p.kept.tester.instances.items;
+        const y = p.built.tester.instances.items;
+        try std.testing.expectEqual(y.len, x.len);
+        try std.testing.expect(std.mem.eql(u8, std.mem.sliceAsBytes(x), std.mem.sliceAsBytes(y)));
+    }
+};
+
+test "settled turns kept from frame to frame show what they would built each frame" {
+    const gpa = std.testing.allocator;
+    var p: Twins = undefined;
+    try p.kept.init(true);
+    defer p.kept.deinit();
+    try p.built.init(false);
+    defer p.built.deinit();
+    defer t.use(true, .green);
+    try p.frames(8);
+    // They are kept: fewer boxes are built than the twin builds.
+    try std.testing.expect(p.kept.tester.ctx.island.memos.count() > 0);
+
+    // The wheel, up through the turns.
+    for (0..40) |_| {
+        for (p.each()) |w| {
+            w.tester.ctx.input.mouse = .{ .x = 450, .y = 300 };
+            _ = w.tester.ctx.applyScroll(90);
+        }
+        try p.frames(1);
+    }
+    try p.frames(6);
+    // The pointer over prompts, links, answers and their buttons.
+    var y: f32 = 20;
+    while (y < 600) : (y += 37) {
+        try p.move(780, y);
+        try p.move(120, y);
+    }
+    // Work logs opened and folded again.
+    for (0..2) |_| {
+        for (p.each()) |w| for (0..12) |i| if (!w.h.s.expanded.remove(i)) try w.h.s.expanded.put(gpa, i, {});
+        try p.frames(5);
+    }
+    // The colors, the window's width.
+    t.use(false, .blue);
+    try p.frames(5);
+    for (p.each()) |w| w.tester.size = .{ .w = 700, .h = 500 };
+    try p.frames(5);
+    // The session loads again, its turns as long as before.
+    for (p.each()) |w| {
+        w.h.s.thread.reset();
+        w.fill("two");
+    }
+    try p.frames(20);
+}

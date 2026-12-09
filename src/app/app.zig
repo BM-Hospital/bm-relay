@@ -85,6 +85,8 @@ pub const App = struct {
     menu_text: std.ArrayList(u8) = .empty,
     dialog: ?state.Dialog = null,
     dialog_state: ui.OverlayState = .{},
+    /// The picture shown large.
+    viewer: @import("../views/viewer.zig").State = .{},
     rename: ui.TextBuffer = .{},
     /// A prompt being edited in place: its session and turn, and the text.
     prompt_edit: ?state.PromptEdit = null,
@@ -226,6 +228,7 @@ pub const App = struct {
     pub fn deinit(a: *App) void {
         if (a.prompt_edit) |*e| e.text.deinit();
         if (a.branch_list) |l| @import("../host/git.zig").freeList(a.gpa, l);
+        a.viewer.deinit(a.gpa);
         @import("pictures.zig").deinit(a.gpa, &a.pictures);
         a.history.deinit();
         a.storage.deinitAll(a.gpa);

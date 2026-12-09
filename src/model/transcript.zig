@@ -58,7 +58,13 @@ pub const Item = union(enum) {
     tool: *Tool,
 };
 
+/// The last `Turn.serial` given.
+var serials: u64 = 0;
+
 pub const Turn = struct {
+    /// No other turn's, ever: a session loading again may make its turns
+    /// where the old ones lay.
+    serial: u64 = 0,
     prompt: std.ArrayList(u8) = .empty,
     images: std.ArrayList(Image) = .empty,
     files: std.ArrayList(File) = .empty,
@@ -181,7 +187,8 @@ pub const Thread = struct {
 
     fn newTurn(th: *Thread, prompt: []const u8, timed: bool, now: i64) *Turn {
         const t = th.a().create(Turn) catch @panic("out of memory");
-        t.* = .{ .started = now, .timed = timed };
+        serials += 1;
+        t.* = .{ .serial = serials, .started = now, .timed = timed };
         t.prompt.appendSlice(th.a(), prompt) catch {};
         th.turns.append(th.a(), t) catch {};
         return t;

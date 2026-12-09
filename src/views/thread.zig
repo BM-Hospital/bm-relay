@@ -19,10 +19,14 @@ const comp = @import("../design/components.zig");
 const timeline = @import("timeline.zig");
 const prompts = @import("prompts.zig");
 const composer = @import("composer.zig");
+const viewer = @import("viewer.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
 const Turn = transcript.Turn;
+
+/// Whether settled turns keep their boxes: tests turn it off, to compare.
+pub var keeps = true;
 
 pub fn draw(a: *App, c: *ui.Context, s: *Session) void {
     c.keyed(.{ @as(u8, 't'), s.key });
@@ -101,9 +105,58 @@ fn turnList(a: *App, c: *ui.Context, s: *Session, rows_state: *ui.MeasuredListSt
         c.keyed(turn);
         const last = i + 1 == items.len;
         const files = if (last and !dimmed and ws != null) tools.touched(c.alloc(), turn, ws.?.path, ws.?.status) else &[_]git.Change{};
-        drawTurn(a, c, s, i, turn, files);
+        const style: ui.Style = .{ .width = .fill, .direction = .column };
+        if (keeps and !last and settled(a, s, i, turn)) {
+            ui.memo(c, style, shows(a, s, turn, if (c.rects.get(c.node(col.index).id)) |r| r.w else 0), Settled{ .a = a, .s = s, .index = i, .turn = turn }, Settled.view);
+        } else {
+            // The same box, so what is in it keeps its ids.
+            ui.column(c, style);
+            defer ui.end(c);
+            drawTurn(a, c, s, i, turn, files);
+        }
     }
     rows.end();
+}
+
+/// Whether a turn is done, its work log folded and its prompt not edited:
+/// it stays as it is, and its boxes are kept (`ui.memo`).
+fn settled(a: *const App, s: *const Session, index: usize, turn: *const Turn) bool {
+    if (turn.running() or s.expanded.contains(index)) return false;
+    return if (a.prompt_edit) |e| e.session != s.key or e.turn != index else true;
+}
+
+const Settled = struct {
+    a: *App,
+    s: *Session,
+    index: usize,
+    turn: *Turn,
+
+    fn view(x: Settled, c: *ui.Context) void {
+        drawTurn(x.a, c, x.s, x.index, x.turn, &.{});
+    }
+};
+
+/// Everything a settled turn shows that can change. What only shows under
+/// the pointer (`promptActions`) needs none: it runs again there.
+fn shows(a: *App, s: *Session, turn: *const Turn, width: f32) struct { u64, [5]usize, ?[]const u8, u64, bool, ui.Color, f32, f32 } {
+    var said: usize = 0;
+    for (turn.items.items) |it| switch (it) {
+        .text, .thought => |b| said += b.items.len,
+        .tool => {},
+    };
+    var buf: [128]u8 = undefined;
+    return .{
+        turn.serial,
+        .{ turn.prompt.items.len, turn.images.items.len, turn.files.items.len, turn.items.items.len, said },
+        turn.stop,
+        // By its letters: the agent may put another name where it lay.
+        std.hash.Wyhash.hash(0, modelOf(a, s, &buf)),
+        t.is_dark,
+        t.accent,
+        a.store.data.text_size,
+        // Pictures are as wide as the column lets them.
+        width,
+    };
 }
 
 /// What comes after the turns: loading, the approval and question cards,
@@ -160,7 +213,7 @@ fn drawTurn(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, fil
             defer p.end();
             const hot = p.hovered();
             if (turn.prompt.items.len > 0) bubble(c, turn.prompt.items);
-            if (turn.images.items.len > 0) thumbnails(c, turn);
+            if (turn.images.items.len > 0) thumbnails(a, c, turn);
             if (turn.files.items.len > 0) fileChips(c, turn);
             promptActions(a, c, s, index, turn, hot and a.active == s);
         }
@@ -179,8 +232,10 @@ fn drawTurn(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, fil
         const ans = ui.div(c).column().wFull().gap(14);
         defer ans.end();
         if (turn.md == null) turn.md = ui.Markdown.init(a.gpa);
+        const from = c.nodes.items.len;
         const r = ui.markdown(c, answer, .{ .state = &turn.md.?, .streaming = turn.running(), .size = 14, .images = @import("../app/pictures.zig").reader(a, c, s) });
         if (r.link) |url| _ = myzig.shell.openUrl(url);
+        viewer.clickable(a, c, from);
         if (r.copied != null) a.copiedToast("Copied");
         if (!turn.running()) footer(a, c, s, turn, answer);
     }
@@ -247,14 +302,15 @@ fn bubble(c: *ui.Context, prompt: []const u8) void {
     ui.text(c, prompt, .{ .size = 14, .wrap = true, .leading = 1.45 });
 }
 
-fn thumbnails(c: *ui.Context, turn: *Turn) void {
+fn thumbnails(a: *App, c: *ui.Context, turn: *Turn) void {
     const row = ui.div(c).row().gap(8).justifyEnd();
     defer row.end();
     for (turn.images.items, 0..) |img, i| {
         c.keyed(i);
-        const box = ui.div(c).w(96).h(72).rounded(10).border(t.alpha_300).clip();
+        const box = ui.div(c).minW(40).center().rounded(10).border(t.alpha_300).clip();
+        c.node(box.index).style.min_height = 40;
         defer box.end();
-        if (!ui.image(c, .{ .key = img.key, .bytes = img.bytes, .size = .{ .w = 96, .h = 72 }, .radius = 10 })) comp.icon(c, "file", .{ .size = 16, .color = t.gray_700 });
+        if (!viewer.thumbnail(a, c, img.key, img.bytes, 96, 10)) comp.icon(c, "file", .{ .size = 16, .color = t.gray_700 });
     }
 }
 
@@ -349,11 +405,16 @@ fn footer(a: *App, c: *ui.Context, s: *Session, turn: *Turn, answer: []const u8)
     if (!turn.timed) return;
     var buf: [128]u8 = undefined;
     var dbuf: [32]u8 = undefined;
-    const m = if (s.option("model")) |o| format.modelName(&buf, o.current, nameOf(o)) else a.agentName(s.agent);
+    const m = modelOf(a, s, &buf);
     const note = if (timed(a, turn)) c.print("{s} · {s}", .{ m, transcript.duration(&dbuf, turn.elapsed(a.now())) }) else m;
     const p = ui.div(c).pl(6);
     defer p.end();
     ui.text(c, note, .{ .size = 12, .color = t.gray_700 });
+}
+
+/// The model a session answers with, or its agent.
+fn modelOf(a: *App, s: *const Session, buf: []u8) []const u8 {
+    return if (s.option("model")) |o| format.modelName(buf, o.current, nameOf(o)) else a.agentName(s.agent);
 }
 
 fn nameOf(o: anytype) []const u8 {

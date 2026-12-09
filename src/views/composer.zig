@@ -11,6 +11,7 @@ const turns = @import("../app/turns.zig");
 const agent = @import("../app/agent.zig");
 const format = @import("../app/format.zig");
 const t = @import("../design/tokens.zig");
+const viewer = @import("viewer.zig");
 const comp = @import("../design/components.zig");
 const menus = @import("composer_menus.zig");
 
@@ -150,7 +151,7 @@ fn card(a: *App, c: *ui.Context) void {
     const r = ui.textArea(c, &a.composer, .{ .lines = .{ 1, 12 }, .placeholder = hint, .bare = true, .size = 14 });
     if (r.changed) draft.updatePicker(a);
     // Nothing else holds the keyboard: the draft takes it.
-    if (c.focus == 0 and a.composer.id != 0 and a.dialog == null and !a.palette.open) c.focus = a.composer.id;
+    if (c.focus == 0 and a.composer.id != 0 and a.dialog == null and !a.viewer.overlay.open and !a.palette.open) c.focus = a.composer.id;
     if (box.clicked() and !focused) c.focus = a.composer.id;
     toolbar(a, c, if (box.interaction().rect) |rect| rect.w else 0);
 }
@@ -262,7 +263,11 @@ fn attachments(a: *App, c: *ui.Context) void {
         const hot = shot.hovered();
         // Keyed by its bytes: every pasted picture is named "Pasted image",
         // and a key is decoded once, so a name showed the first one pasted.
-        _ = ui.image(c, .{ .key = c.print("draft:{x}:{d}", .{ @intFromPtr(img.bytes.ptr), img.bytes.len }), .bytes = img.bytes, .size = .{ .w = 56, .h = 56 }, .radius = 10 });
+        {
+            const fit = ui.div(c).w(56).h(56).center().rounded(10).bg(t.alpha_100);
+            defer fit.end();
+            _ = viewer.thumbnail(a, c, c.print("draft:{x}:{d}", .{ @intFromPtr(img.bytes.ptr), img.bytes.len }), img.bytes, 56, 8);
+        }
         {
             const x = ui.div(c).absolute().offset(40, -6).w(22).h(22).center().rounded(11).bg(t.gray_100).opacity(if (hot) 1 else 0);
             {

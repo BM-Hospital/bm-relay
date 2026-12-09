@@ -45,6 +45,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     }
     palette.draw(a, c);
     dialogs.draw(a, c);
+    @import("viewer.zig").draw(a, c);
     _ = ui.toasts(c, &a.toasts);
     escapeStops(a, c);
 }
@@ -52,7 +53,7 @@ pub fn view(a: *App, c: *ui.Context) void {
 /// Escape stops the running turn from anywhere in the window. Asked last
 /// in the frame: a picker, a menu or a dialog that takes it comes first.
 fn escapeStops(a: *App, c: *ui.Context) void {
-    if (a.dialog != null or a.palette.open or a.picker != null or a.page != .session) return;
+    if (a.dialog != null or a.viewer.overlay.open or a.palette.open or a.picker != null or a.page != .session) return;
     const s = a.active orelse return;
     if (!s.thread.running() or s.permission != null) return;
     if (c.shortcut(.{ .key = ui.Shortcut.escape })) turns.stop(a);
