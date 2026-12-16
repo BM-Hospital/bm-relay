@@ -20,7 +20,9 @@ const Item = transcript.Item;
 pub const Entry = union(enum) {
     say: struct { body: []const u8, at: usize },
     thought: struct { body: []const u8, at: usize, open: bool },
-    step: struct { tool: *Tool, more: usize, group: ?usize, open: bool },
+    /// `summary`: what a folded run did, in a sentence ("Read 3 files,
+    /// searched for 2 patterns"), shown instead of its first call.
+    step: struct { tool: *Tool, more: usize, group: ?usize, open: bool, summary: ?[]const u8 = null },
     output: []const u8,
     /// A subagent's own log, folded under the step that started it.
     agent: struct { tool: *Tool, at: usize, open: bool },
@@ -30,8 +32,17 @@ fn settled(x: *const Tool) bool {
     return !tools.failed(x) and !tools.live(x) and tools.delegated(x) == null;
 }
 
+/// Whether the done calls `x` and `next` fold into one step: of one kind,
+/// or both only looking (reads, searches, fetches: Claude Code's own log
+/// folds those into a sentence).
+fn folds(x: *const Tool, next: *const Tool) bool {
+    if (!settled(next)) return false;
+    return std.mem.eql(u8, next.kind, x.kind) or (tools.looks(x) and tools.looks(next));
+}
+
 /// The log's entries, in `ar`'s memory: thoughts in a row join, calls of
-/// one kind in a row fold into one step (opened, they list each).
+/// one kind in a row fold into one step, and so do calls that only look
+/// (opened, they list each).
 pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []const Item) []Entry {
     var out: std.ArrayList(Entry) = .empty;
     var i: usize = 0;
@@ -59,8 +70,7 @@ pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []co
         var run: usize = 1;
         if (settled(tool)) {
             while (i + run < work.len and work[i + run] == .tool) {
-                const next = work[i + run].tool;
-                if (!std.mem.eql(u8, next.kind, tool.kind) or !settled(next)) break;
+                if (!folds(tool, work[i + run].tool)) break;
                 run += 1;
             }
         }
@@ -71,8 +81,15 @@ pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []co
             i += run;
             continue;
         }
+        var summary: ?[]const u8 = null;
+        if (more > 0 and tools.looks(tool)) {
+            if (ar.alloc(*const Tool, run)) |calls| {
+                for (calls, work[i .. i + run]) |*x, it| x.* = it.tool;
+                summary = tools.sentence(ar, calls);
+            } else |_| {}
+        }
         i += run;
-        out.append(ar, .{ .step = .{ .tool = tool, .more = more, .group = if (more > 0) at else null, .open = false } }) catch {};
+        out.append(ar, .{ .step = .{ .tool = tool, .more = more, .group = if (more > 0) at else null, .open = false, .summary = summary } }) catch {};
         if (tool.children.items.len > 0) out.append(ar, .{ .agent = .{ .tool = tool, .at = at, .open = turns.stepOpen(s, turn, at) } }) catch {};
         const shown: ?[]const u8 = if (tools.failed(tool)) tool.output else tools.report(ar, tool);
         if (shown) |text| if (lastLines(ar, text, 6)) |l| out.append(ar, .{ .output = l }) catch {};
@@ -110,7 +127,7 @@ pub fn draw(a: *App, c: *ui.Context, s: *Session, turn: usize, list: []const Ent
             .agent => |x| agent(a, c, s, turn, x.tool, x.at, x.open, asking),
             .step => |x| {
                 const waiting = if (asking) |id| std.mem.eql(u8, id, x.tool.id) else false;
-                step(a, c, s, turn, x.tool, x.more, x.group, x.open, above, below, waiting);
+                step(a, c, s, turn, x.tool, x.more, x.group, x.open, above, below, waiting, x.summary);
             },
         }
     }
@@ -264,8 +281,8 @@ pub fn stepColor(x: *const Tool) ui.Color {
     return t.gray_700;
 }
 
-fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize, group: ?usize, open: bool, above: bool, below: bool, waiting: bool) void {
-    const words = if (waiting) tools.awaiting(x) else tools.step(x);
+fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize, group: ?usize, open: bool, above: bool, below: bool, waiting: bool, summary: ?[]const u8) void {
+    const words: [2][]const u8 = if (summary) |line| .{ line, "" } else if (waiting) tools.awaiting(x) else tools.step(x);
     const bad = tools.failed(x);
     const now = tools.live(x) and !waiting;
     const tone = if (bad) t.red_900 else if (now) t.gray_1000 else t.gray_700;
@@ -293,7 +310,7 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
             if (fullDetail(c, detail)) |full| ui.tooltip(c, d.interaction(), full);
         }
         if (std.mem.eql(u8, x.kind, "edit") and !bad) if (tools.editStat(c.alloc(), x)) |st| comp.stat(c, st[0], st[1]);
-        if (more > 0) ui.text(c, c.print("+{d} more", .{more}), .{ .size = 12, .color = t.gray_700 });
+        if (more > 0 and summary == null) ui.text(c, c.print("+{d} more", .{more}), .{ .size = 12, .color = t.gray_700 });
         if (group != null) chevron(c, open, t.gray_700);
     }
     row.end();
