@@ -216,7 +216,7 @@ rl.on('line', async (line) => {
     case 'initialize':
       clientSubagents = !!params?.clientCapabilities?.subagents;
       return send({ id, result: { protocolVersion: 1, agentInfo: { name: 'mock', title: 'Mock agent', version: '0.0.1' },
-        agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, delete: {} }, promptCapabilities: { image: true }, mcpCapabilities: { http: true } } } });
+        agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, delete: {}, resume: {} }, promptCapabilities: { image: true }, mcpCapabilities: { http: true } } } });
     case 'session/new': {
       const sessionId = `mock-${Date.now()}`;
       const s = { cwd: params.cwd, model: 'mock-fast', mode: 'ask', effort: 'medium', title: '' };
@@ -273,6 +273,14 @@ rl.on('line', async (line) => {
         const answer = `## Turn ${t}\n\nI changed the report screen.\n\n` + '- A point about the change, with `code` and **bold** words.\n'.repeat(15) + '\n```ts\n' + code + '\n```\n';
         for (let p = 0; p < answer.length; p += 400) update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer.slice(p, p + 400) } });
       }
+      return send({ id, result: options(s) });
+    }
+    case 'session/resume': {
+      // As session/load, without the history: the client still shows it.
+      // MOCK_NO_RESUME=1 refuses, as an agent that lost the session would.
+      if (process.env.MOCK_NO_RESUME) return send({ id, error: { code: -32002, message: `Session not found: ${params.sessionId}` } });
+      const s = { cwd: params.cwd, model: 'mock-fast', mode: 'ask', effort: 'medium', title: 'Resumed' };
+      sessions.set(params.sessionId, s);
       return send({ id, result: options(s) });
     }
     case 'session/set_config_option': {

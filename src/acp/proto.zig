@@ -420,6 +420,8 @@ pub const Capabilities = struct {
     list: bool = false,
     /// `session/delete`: the agent forgets a session, its history too.
     delete: bool = false,
+    /// `session/resume`: a session opens again without replaying its turns.
+    resumes: bool = false,
     images: bool = false,
     mcp_http: bool = false,
     mcp_sse: bool = false,
@@ -441,6 +443,7 @@ pub fn parseCapabilities(a: std.mem.Allocator, result: ?Value) Capabilities {
         .load = json.boolean(caps, "loadSession"),
         .list = json.has(sess, "list") or json.has(caps, "listSessions"),
         .delete = json.has(sess, "delete"),
+        .resumes = json.has(sess, "resume"),
         .images = json.boolean(json.get(caps, "promptCapabilities"), "image"),
         .mcp_http = json.boolean(json.get(caps, "mcpCapabilities"), "http"),
         .mcp_sse = json.boolean(json.get(caps, "mcpCapabilities"), "sse"),

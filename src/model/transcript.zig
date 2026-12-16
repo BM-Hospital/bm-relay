@@ -148,6 +148,10 @@ pub const Thread = struct {
     /// Images the agent sent, which its answers show by their keys
     /// (`bmimg:…`, a Markdown image's destination).
     pictures: std.ArrayList(Image) = .empty,
+    /// Every call, its subagents' too, by id: an update finds its call at
+    /// once, however long the session (a search through every turn made a
+    /// call in a long session cost as much as the whole of it).
+    calls: std.StringHashMapUnmanaged(*Tool) = .empty,
 
     pub fn init(gpa: std.mem.Allocator) Thread {
         return .{ .arena = .init(gpa) };
@@ -377,7 +381,8 @@ pub const Thread = struct {
             .diff = th.cloneDiff(call.diff),
             .location = if (call.location) |l| th.a().dupe(u8, l) catch null else null,
         };
-        list.append(th.a(), .{ .tool = tool }) catch {};
+        list.append(th.a(), .{ .tool = tool }) catch return;
+        th.calls.put(th.a(), tool.id, tool) catch {};
     }
 
     /// The image the agent sent under `key`.
@@ -411,34 +416,30 @@ pub const Thread = struct {
     }
 
     fn changeTool(th: *Thread, tool: *Tool, ch: proto.ToolChange) void {
-        if (ch.status) |s| tool.status = th.a().dupe(u8, s) catch tool.status;
+        if (ch.status) |s| tool.status = th.same(tool.status, s);
         if (ch.title) |s| if (s.len > 0) {
-            tool.title = th.a().dupe(u8, s) catch tool.title;
+            tool.title = th.same(tool.title, s);
         };
         if (ch.kind) |s| if (s.len > 0) {
-            tool.kind = th.a().dupe(u8, s) catch tool.kind;
+            tool.kind = th.same(tool.kind, s);
         };
         if (ch.input) |v| tool.input = json.clone(th.a(), v) catch tool.input;
-        if (ch.output) |o| tool.output = th.a().dupe(u8, o) catch tool.output;
+        if (ch.output) |o| tool.output = th.same(tool.output, o);
         if (ch.diff) |_| tool.diff = th.cloneDiff(ch.diff);
-        if (ch.location) |l| tool.location = th.a().dupe(u8, l) catch tool.location;
+        if (ch.location) |l| tool.location = if (tool.location) |old| th.same(old, l) else th.a().dupe(u8, l) catch null;
+    }
+
+    /// `new` in the thread's memory, or `old` when it says the same: an
+    /// agent sends a call's status, title and output again with every
+    /// update, and the arena frees nothing until the session goes.
+    fn same(th: *Thread, old: []const u8, new: []const u8) []const u8 {
+        if (std.mem.eql(u8, old, new)) return old;
+        return th.a().dupe(u8, new) catch old;
     }
 
     /// The call with `id`, among the turns' and their subagents'.
     pub fn findTool(th: *Thread, id: []const u8) ?*Tool {
-        var ti = th.turns.items.len;
-        while (ti > 0) : (ti -= 1) if (findIn(th.turns.items[ti - 1].items.items, id)) |x| return x;
-        return null;
-    }
-
-    fn findIn(items: []const Item, id: []const u8) ?*Tool {
-        var i = items.len;
-        while (i > 0) : (i -= 1) if (items[i - 1] == .tool) {
-            const tool = items[i - 1].tool;
-            if (std.mem.eql(u8, tool.id, id)) return tool;
-            if (findIn(tool.children.items, id)) |x| return x;
-        };
-        return null;
+        return th.calls.get(id);
     }
 
     fn userText(th: *Thread, text_in: []const u8, now: i64) void {

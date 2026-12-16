@@ -1,0 +1,117 @@
+//! A session whose agent was put down while idle opens again by resuming
+//! (`session/resume`): its turns stay as they were, nothing replays. An
+//! agent that will not resume it loads it, its turns replayed. Runs
+//! `tools/mock-acp.mjs` with node; skipped where node is not on PATH.
+const std = @import("std");
+const builtin = @import("builtin");
+const mainthread = @import("mainthread");
+const agent = @import("agent.zig");
+const rpc = @import("../acp/rpc.zig");
+const state = @import("state.zig");
+const ct = @import("../views/changes_test.zig");
+const App = @import("app.zig").App;
+
+const io = std.testing.io;
+const gpa = std.testing.allocator;
+
+/// Runs the main thread's queue until `s` is open, or ten seconds passed.
+fn untilOpen(s: *state.Session) !void {
+    const W = struct {
+        s: *state.Session,
+        done: std.atomic.Value(bool) = .init(false),
+        timed_out: std.atomic.Value(bool) = .init(false),
+
+        fn check(ctx: ?*anyopaque) callconv(.c) void {
+            const w: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (w.timed_out.load(.acquire) or (!w.s.opening and w.s.conn != null)) return w.done.store(true, .release);
+            if (!mainthread.post(w, check)) w.done.store(true, .release);
+        }
+
+        fn watch(w: *@This()) void {
+            io.sleep(.fromSeconds(10), .awake) catch {};
+            w.timed_out.store(true, .release);
+        }
+    };
+    var w: W = .{ .s = s };
+    const t = try std.Thread.spawn(.{}, W.watch, .{&w});
+    defer t.detach();
+    if (!mainthread.post(&w, W.check)) return error.SkipZigTest;
+    mainthread.runUntil(&w.done);
+    if (w.timed_out.load(.acquire)) return error.Timeout;
+}
+
+/// The methods the mock agent was asked, one a line.
+fn methods(dir: std.Io.Dir) ![]u8 {
+    return dir.readFileAlloc(io, "log", gpa, .limited(1 << 20));
+}
+
+fn opened(refuse: bool) !struct { log: []u8, prompts: [2][]const u8, turns: usize } {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir_path = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir_path);
+    const log_path = try std.fs.path.join(gpa, &.{ dir_path, "log" });
+    defer gpa.free(log_path);
+    try env.put("MOCK_LOG", log_path);
+    if (refuse) try env.put("MOCK_NO_RESUME", "1");
+    const mock = try std.Io.Dir.cwd().realPathFileAlloc(io, "tools/mock-acp.mjs", gpa);
+    defer gpa.free(mock);
+
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.setAgents(&.{.{ .id = "mock", .name = "Mock", .command = &.{ "node", mock } }});
+    const ws = a.workspaces.items[0];
+    gpa.free(ws.path);
+    ws.path = try gpa.dupe(u8, dir_path);
+    ws.name = std.fs.path.basename(ws.path);
+
+    // A session shown here, then put down while idle.
+    const s = state.Session.create(gpa, 1, "mock");
+    try ws.sessions.append(gpa, s);
+    s.setId("mock-kept");
+    _ = s.thread.begin("A prompt sent here", 0);
+    s.thread.apply(.{ .text = "Its answer." }, 0);
+    s.thread.finish(.{ .stop = "end_turn" }, 1);
+    s.rested = true;
+    s.loaded = false;
+
+    agent.connect(a, s, ws, .load);
+    if (s.conn == null) return error.SkipZigTest; // no node
+    try untilOpen(s);
+    try std.testing.expect(s.err == null);
+    try std.testing.expect(s.loaded);
+    try std.testing.expect(s.replay == null);
+    const th = &s.thread;
+    const first = try gpa.dupe(u8, th.turns.items[0].prompt.items);
+    const last = try gpa.dupe(u8, th.last().?.prompt.items);
+    const n = th.turns.items.len;
+    if (s.conn) |c| c.stop();
+    s.conn = null;
+    // Its connection goes once its readers end: before the app does.
+    rpc.settle(io, 5000);
+    return .{ .log = try methods(tmp.dir), .prompts = .{ first, last }, .turns = n };
+}
+
+test "a session put down while idle resumes, its turns kept" {
+    const r = try opened(false);
+    defer gpa.free(r.log);
+    defer for (r.prompts) |p| gpa.free(p);
+    try std.testing.expect(std.mem.indexOf(u8, r.log, "session/resume") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r.log, "session/load") == null);
+    try std.testing.expectEqual(@as(usize, 1), r.turns);
+    try std.testing.expectEqualStrings("A prompt sent here", r.prompts[0]);
+}
+
+test "a session the agent won't resume loads, its turns replayed" {
+    const r = try opened(true);
+    defer gpa.free(r.log);
+    defer for (r.prompts) |p| gpa.free(p);
+    try std.testing.expect(std.mem.indexOf(u8, r.log, "session/resume") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r.log, "session/load") != null);
+    // The mock's history replaces the one shown.
+    try std.testing.expectEqualStrings("An earlier prompt", r.prompts[0]);
+}

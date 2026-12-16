@@ -183,7 +183,7 @@ var system: myzig.App = undefined;
 
 fn open(gpa: std.mem.Allocator, env: *std.process.Environ.Map) !*App {
     const a = try ct.makeApp(gpa, env);
-    system.dark = true;
+    if (@hasField(myzig.App, "dark")) system.dark = true;
     a.app = &system;
     a.store.data.sidebar_width = 264;
     return a;

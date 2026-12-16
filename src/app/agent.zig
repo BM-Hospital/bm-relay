@@ -31,6 +31,9 @@ const Op = struct {
     a: *App,
     key: u64,
     open: Open = .new,
+    /// Opening a session whose turns are still here: `session/resume`,
+    /// which replays nothing, then `session/load` if that fails.
+    keep_turns: bool = false,
     /// The option being set, for `optionSet`.
     option: [64]u8 = undefined,
     option_len: usize = 0,
@@ -82,15 +85,20 @@ pub fn connect(a: *App, s: *Session, ws: *Workspace, open: Open) void {
     };
     s.conn = conn;
     s.opening = true;
+    // Put down while idle, its turns still here as they were: they need no
+    // replay, which for a long session is most of its opening.
+    const keep = open == .load and s.rested and s.thread.turns.items.len > 0;
+    s.rested = false;
     if (open == .load) {
         s.clearPermission();
-        // A session it showed before keeps showing while it replays.
         s.dropReplay();
-        if (s.thread.turns.items.len > 0) s.replay = .init(a.gpa) else s.thread.reset();
+        if (!keep) replayInto(a, s);
     }
     const fs = .{ .readTextFile = false, .writeTextFile = false };
     const info = .{ .name = "bm-relay", .title = "BM Relay", .version = version };
-    const cb: rpc.Callback = .{ .ctx = Op.make(a, s, open), .func = initialized };
+    const op = Op.make(a, s, open);
+    op.keep_turns = keep;
+    const cb: rpc.Callback = .{ .ctx = op, .func = initialized };
     // Subagents shown: Codex's adapter then sends what they do, as sessions
     // of their own. Claude Code's would hide its Task calls in that form;
     // without it, it stamps a subagent's updates with the call instead.
@@ -109,6 +117,12 @@ pub fn startFailed(a: *App, name: []const u8, exe: []const u8, e: anyerror) []co
         return a.print("Could not start {s}: `{s}` is not installed, or not on PATH. Install it, or set its command in Settings → Agents.", .{ name, exe });
     }
     return a.print("Could not start {s} (`{s}`): {s}", .{ name, exe, @errorName(e) });
+}
+
+/// Gets `s` ready for its turns to replay: one it showed before keeps
+/// showing them while it does.
+fn replayInto(a: *App, s: *Session) void {
+    if (s.thread.turns.items.len > 0) s.replay = .init(a.gpa) else s.thread.reset();
 }
 
 pub fn runsClaudeCode(command: []const []const u8) bool {
@@ -147,6 +161,12 @@ fn initialized(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
                 a.redraw();
                 return;
             }
+            if (op.keep_turns and s.caps.resumes) {
+                conn.request("session/resume", .{ .sessionId = id, .cwd = ws.path, .mcpServers = servers }, .{ .ctx = op, .func = resumed });
+                return;
+            }
+            if (op.keep_turns) replayInto(a, s);
+            op.keep_turns = false;
             conn.request("session/load", .{ .sessionId = id, .cwd = ws.path, .mcpServers = servers }, .{ .ctx = op, .func = opened });
         },
         .new => {
@@ -256,6 +276,22 @@ fn pairs(ar: std.mem.Allocator, kvs: anytype) json.Value {
         list.append(.{ .object = o }) catch {};
     }
     return .{ .array = list };
+}
+
+/// A session resumed, its turns kept; one the agent would not resume
+/// loads instead, its turns replayed.
+fn resumed(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
+    const op: *Op = @ptrCast(@alignCast(ctx.?));
+    if (reply != .err) return opened(ctx, conn, reply);
+    const a = op.a;
+    const s = op.session(conn) orelse return op.free();
+    const ws = a.workspaceOf(s) orelse return op.free();
+    const id = s.id orelse return op.free();
+    var arena: std.heap.ArenaAllocator = .init(a.gpa);
+    defer arena.deinit();
+    op.keep_turns = false;
+    replayInto(a, s);
+    conn.request("session/load", .{ .sessionId = id, .cwd = ws.path, .mcpServers = mcpServers(a, arena.allocator(), s.caps) }, .{ .ctx = op, .func = opened });
 }
 
 fn opened(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
@@ -530,6 +566,7 @@ pub fn restIdle(a: *App, keep: [2]?*Session) void {
         conn.stop();
         s.conn = null;
         s.loaded = false;
+        s.rested = true;
     };
 }
 
@@ -584,4 +621,5 @@ pub fn reload(a: *App, s: *Session) void {
 
 test {
     _ = transcript;
+    _ = @import("resume_test.zig");
 }

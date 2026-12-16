@@ -99,6 +99,9 @@ pub const Session = struct {
     loaded: bool = true,
     /// Its agent is starting or replaying it.
     opening: bool = false,
+    /// Its agent was put down while its turns stayed here (`restIdle`):
+    /// opened again, it resumes them rather than replaying them all.
+    rested: bool = false,
     thread: transcript.Thread,
     /// The turns the agent replays as a session it already showed loads
     /// again: the old ones stay on screen until the new ones are all in.

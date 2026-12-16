@@ -116,6 +116,11 @@ fn cut(v: []const u8) []const u8 {
 var stale: std.StringHashMapUnmanaged(void) = .empty;
 /// Packages already asked about, this run.
 var asked: std.StringHashMapUnmanaged(void) = .empty;
+/// The script found in npx's cache for each package, this run: finding it
+/// reads every folder of the cache and a manifest in each, on the main
+/// thread, as each session's agent starts. Kept in `kept_gpa`'s memory.
+var scripts: std.StringHashMapUnmanaged([]const u8) = .empty;
+const kept_gpa = std.heap.smp_allocator;
 var lock: std.atomic.Mutex = .unlocked;
 
 fn locked() void {
@@ -130,12 +135,46 @@ pub fn direct(a: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map,
     const old = stale.contains(call.package);
     lock.unlock();
     if (old) return null;
-    const cache = cacheDir(a, env) orelse return null;
-    const copy = cached(a, io, cache, call.package) orelse return null;
+    const script = known(a, io, call.package) orelse found: {
+        const cache = cacheDir(a, env) orelse return null;
+        const copy = cached(a, io, cache, call.package) orelse return null;
+        keep(call.package, copy.script);
+        break :found copy.script;
+    };
     var out: std.ArrayList([]const u8) = .empty;
-    out.appendSlice(a, &.{ "node", copy.script }) catch return null;
+    out.appendSlice(a, &.{ "node", script }) catch return null;
     out.appendSlice(a, call.rest) catch return null;
     return out.items;
+}
+
+/// The script found for `package` before this run, in `a`'s memory, if
+/// it is still there (npm's cache may have been cleaned since).
+fn known(a: std.mem.Allocator, io: Io, package: []const u8) ?[]const u8 {
+    locked();
+    const hit = if (scripts.get(package)) |x| a.dupe(u8, x) catch null else null;
+    lock.unlock();
+    const script = hit orelse return null;
+    Io.Dir.cwd().access(io, script, .{}) catch return null;
+    return script;
+}
+
+fn keep(package: []const u8, script: []const u8) void {
+    locked();
+    defer lock.unlock();
+    const gop = scripts.getOrPut(kept_gpa, package) catch return;
+    if (gop.found_existing) {
+        kept_gpa.free(gop.value_ptr.*);
+    } else {
+        gop.key_ptr.* = kept_gpa.dupe(u8, package) catch {
+            scripts.removeByPtr(gop.key_ptr);
+            return;
+        };
+    }
+    gop.value_ptr.* = kept_gpa.dupe(u8, script) catch {
+        kept_gpa.free(gop.key_ptr.*);
+        scripts.removeByPtr(gop.key_ptr);
+        return;
+    };
 }
 
 /// Asks npm, off the main thread, whether `package` has a version newer
@@ -161,6 +200,12 @@ pub fn deinit(gpa: std.mem.Allocator) void {
     while (it.next()) |k| gpa.free(k.*);
     asked.deinit(gpa);
     stale.deinit(gpa);
+    var ks = scripts.iterator();
+    while (ks.next()) |e| {
+        kept_gpa.free(e.key_ptr.*);
+        kept_gpa.free(e.value_ptr.*);
+    }
+    scripts.deinit(kept_gpa);
 }
 
 const Job = struct {
