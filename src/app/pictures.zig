@@ -12,15 +12,71 @@ const App = app_mod.App;
 const Session = state.Session;
 
 /// The files read, by path: their bytes, or empty for one that could not be.
-pub const Cache = std.StringHashMapUnmanaged([]u8);
+/// In two generations, as dario keeps the heights of its lines: those shown
+/// since the last turn over (`now`), and those before (`before`). Once
+/// `now` holds `kept` bytes it becomes `before`, and what `before` held and
+/// nothing showed since is let go: a day of screenshots shown does not stay
+/// in memory till the app quits.
+pub const Cache = struct {
+    now: Map = .empty,
+    before: Map = .empty,
+    /// What `now` holds.
+    bytes: usize = 0,
 
-pub fn deinit(gpa: std.mem.Allocator, cache: *Cache) void {
-    var it = cache.iterator();
+    pub const empty: Cache = .{};
+
+    /// The bytes of `path`, read with `load` if neither generation has
+    /// them; in `now` either way. Bytes given out this frame stay: they are
+    /// in `now`, and a turn over only lets `before` go.
+    fn get(cache: *Cache, gpa: std.mem.Allocator, path: []const u8, ctx: anytype, comptime reader_fn: fn (@TypeOf(ctx), []const u8) ?[]u8) ?[]u8 {
+        if (cache.now.get(path)) |b| return b;
+        var key: []u8 = undefined;
+        var bytes: []u8 = undefined;
+        if (cache.before.fetchRemove(path)) |kv| {
+            key = @constCast(kv.key);
+            bytes = kv.value;
+        } else {
+            bytes = reader_fn(ctx, path) orelse return null;
+            key = gpa.dupe(u8, path) catch {
+                gpa.free(bytes);
+                return null;
+            };
+        }
+        if (cache.bytes + bytes.len > kept and cache.now.count() > 0) cache.turnOver(gpa);
+        cache.now.put(gpa, key, bytes) catch {
+            gpa.free(key);
+            gpa.free(bytes);
+            return null;
+        };
+        cache.bytes += bytes.len;
+        return bytes;
+    }
+
+    fn turnOver(cache: *Cache, gpa: std.mem.Allocator) void {
+        free(gpa, &cache.before);
+        cache.before = cache.now;
+        cache.now = .empty;
+        cache.bytes = 0;
+    }
+};
+
+const Map = std.StringHashMapUnmanaged([]u8);
+
+/// What the pictures shown lately may take.
+const kept = 64 << 20;
+
+fn free(gpa: std.mem.Allocator, map: *Map) void {
+    var it = map.iterator();
     while (it.next()) |e| {
         gpa.free(e.key_ptr.*);
         gpa.free(e.value_ptr.*);
     }
-    cache.deinit(gpa);
+    map.deinit(gpa);
+}
+
+pub fn deinit(gpa: std.mem.Allocator, cache: *Cache) void {
+    free(gpa, &cache.now);
+    free(gpa, &cache.before);
 }
 
 const Ctx = struct { a: *App, s: *Session };
@@ -44,21 +100,13 @@ fn read(ctx_ptr: *anyopaque, c: *ui.Context, url: []const u8) ?ui.MarkdownImage 
     if (std.mem.startsWith(u8, url, "http://") or std.mem.startsWith(u8, url, "https://") or std.mem.startsWith(u8, url, "data:")) return null;
     const path = resolve(c.alloc(), a, ctx.s, url) orelse return null;
     if (!picture(path)) return null;
-    const bytes = a.pictures.get(path) orelse blk: {
-        const got = std.Io.Dir.cwd().readFileAlloc(a.io, path, a.gpa, .limited(most)) catch a.gpa.alloc(u8, 0) catch return null;
-        const key = a.gpa.dupe(u8, path) catch {
-            a.gpa.free(got);
-            return null;
-        };
-        a.pictures.put(a.gpa, key, got) catch {
-            a.gpa.free(key);
-            a.gpa.free(got);
-            return null;
-        };
-        break :blk got;
-    };
+    const bytes = a.pictures.get(a.gpa, path, a, load) orelse return null;
     if (bytes.len == 0) return null;
     return .{ .key = c.print("pic:{s}", .{path}), .bytes = bytes, .svg = std.ascii.endsWithIgnoreCase(path, ".svg") };
+}
+
+fn load(a: *App, path: []const u8) ?[]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(a.io, path, a.gpa, .limited(most)) catch a.gpa.alloc(u8, 0) catch null;
 }
 
 /// A destination as a path: `file://` taken off, `%20` read, a relative
@@ -80,4 +128,27 @@ fn picture(path: []const u8) bool {
 
 test "a picture's path" {
     try std.testing.expect(picture("docs/shot.PNG") and picture("a.svg") and !picture("notes.md"));
+}
+
+test "pictures shown long ago are let go, those shown lately kept" {
+    const gpa = std.testing.allocator;
+    var cache: Cache = .empty;
+    defer deinit(gpa, &cache);
+    const L = struct {
+        var loads: usize = 0;
+        fn load(_: void, _: []const u8) ?[]u8 {
+            loads += 1;
+            return std.testing.allocator.alloc(u8, kept / 3) catch null;
+        }
+    };
+    const names = [_][]const u8{ "a.png", "b.png", "c.png", "d.png", "e.png", "f.png", "g.png" };
+    for (names) |n| _ = cache.get(gpa, n, {}, L.load).?;
+    try std.testing.expectEqual(names.len, L.loads);
+    // Never more than two generations' worth.
+    try std.testing.expect(cache.now.count() + cache.before.count() <= 6);
+    // The last shown is there without a read; the first is read again.
+    _ = cache.get(gpa, "g.png", {}, L.load).?;
+    try std.testing.expectEqual(names.len, L.loads);
+    _ = cache.get(gpa, "a.png", {}, L.load).?;
+    try std.testing.expectEqual(names.len + 1, L.loads);
 }

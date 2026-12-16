@@ -28,6 +28,11 @@ pub const Tool = struct {
     status: []const u8,
     input: ?json.Value,
     output: []const u8 = "",
+    /// Where `output` is kept: written over in place as the agent sends it
+    /// again, longer each time while a command runs. A copy each time stayed
+    /// in the arena until the session went: 140 MB for 100 KB of a test
+    /// run's output, sent in 2000 updates.
+    out: std.ArrayList(u8) = .empty,
     diff: ?proto.Diff = null,
     location: ?[]const u8 = null,
     /// What a subagent this call started did: its words, thoughts and calls.
@@ -350,7 +355,7 @@ pub const Thread = struct {
     fn message(th: *Thread, m: proto.Message) void {
         if (th.findTool(m.to)) |tool| if (std.mem.eql(u8, tool.name, "subagent_session")) return th.setInput(tool, null, null, m.text);
         if (th.findTool(m.from)) |tool| if (std.mem.eql(u8, tool.name, "subagent_session")) {
-            tool.output = th.a().dupe(u8, m.text) catch tool.output;
+            th.setOutput(tool, m.text);
         };
     }
 
@@ -377,10 +382,10 @@ pub const Thread = struct {
             .kind = th.a().dupe(u8, call.kind) catch "",
             .status = th.a().dupe(u8, call.status) catch "",
             .input = if (call.input) |v| json.clone(th.a(), v) catch null else null,
-            .output = th.a().dupe(u8, call.output orelse "") catch "",
             .diff = th.cloneDiff(call.diff),
             .location = if (call.location) |l| th.a().dupe(u8, l) catch null else null,
         };
+        th.setOutput(tool, call.output orelse "");
         list.append(th.a(), .{ .tool = tool }) catch return;
         th.calls.put(th.a(), tool.id, tool) catch {};
     }
@@ -424,7 +429,7 @@ pub const Thread = struct {
             tool.kind = th.same(tool.kind, s);
         };
         if (ch.input) |v| tool.input = json.clone(th.a(), v) catch tool.input;
-        if (ch.output) |o| tool.output = th.same(tool.output, o);
+        if (ch.output) |o| th.setOutput(tool, o);
         if (ch.diff) |_| tool.diff = th.cloneDiff(ch.diff);
         if (ch.location) |l| tool.location = if (tool.location) |old| th.same(old, l) else th.a().dupe(u8, l) catch null;
     }
@@ -435,6 +440,14 @@ pub const Thread = struct {
     fn same(th: *Thread, old: []const u8, new: []const u8) []const u8 {
         if (std.mem.eql(u8, old, new)) return old;
         return th.a().dupe(u8, new) catch old;
+    }
+
+    /// Sets a call's output, over the one before.
+    fn setOutput(th: *Thread, tool: *Tool, text: []const u8) void {
+        if (std.mem.eql(u8, tool.output, text)) return;
+        tool.out.clearRetainingCapacity();
+        tool.out.appendSlice(th.a(), text) catch return;
+        tool.output = tool.out.items;
     }
 
     /// The call with `id`, among the turns' and their subagents'.
@@ -640,4 +653,20 @@ test "replayed history splits into turns, images stay with their prompt" {
     try testing.expect(!th.running());
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("1m 12s", duration(&buf, 72_000));
+}
+
+test "a call's output sent again and again is kept once" {
+    var th: Thread = .init(testing.allocator);
+    defer th.deinit();
+    _ = th.begin("run it", 0);
+    th.apply(.{ .tool_call = .{ .id = "t1", .name = "Bash", .title = "npm test", .kind = "execute", .status = "in_progress" } }, 0);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    for (0..2000) |i| {
+        try out.print(testing.allocator, "line {d}: PASS src/file_{d}.test.ts (12 ms)\n", .{ i, i });
+        th.apply(.{ .tool_change = .{ .id = "t1", .output = out.items } }, 0);
+    }
+    try testing.expectEqualStrings(out.items, th.findTool("t1").?.output);
+    // A copy each time took over a hundred megabytes for this.
+    try testing.expect(th.arena.queryCapacity() < 4 * out.items.len + (64 << 10));
 }

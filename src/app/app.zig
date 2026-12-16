@@ -109,6 +109,10 @@ pub const App = struct {
     /// The sidebar's edge being dragged: saved as it is let go.
     sidebar_dragged: bool = false,
     first_prompt: ?[]u8 = null,
+    /// An agent started ahead of the session that will take it
+    /// (`agent.park`); kept only where `spares` is on, as the app runs.
+    spare: ?*@import("agent.zig").Spare = null,
+    spares: bool = false,
     /// Scroll the transcript to its end on the next frame.
     to_end: bool = false,
     /// Scratch for `print`: messages copied by whoever keeps them.

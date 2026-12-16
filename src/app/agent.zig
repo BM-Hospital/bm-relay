@@ -73,15 +73,11 @@ pub fn connect(a: *App, s: *Session, ws: *Workspace, open: Open) void {
         s.setError(a.print("{s} has no command to start it. Set one in Settings → Agents.", .{prof.name}));
         return;
     }
-    // An agent npx starts runs from npx's cache with node: npx would first
-    // ask the registry for a newer version, a second or two each time.
-    var arena: std.heap.ArenaAllocator = .init(a.gpa);
-    defer arena.deinit();
-    const argv = npx.direct(arena.allocator(), a.io, a.env, prof.command) orelse prof.command;
-    npx.check(a.gpa, a.io, a.env, prof.command);
-    const conn = rpc.Conn.start(a.gpa, a.io, .{ .argv = argv, .cwd = ws.path, .env = a.env }, .{ .ctx = a, .message = onMessage, .exited = onExited }) catch |e| {
-        s.setError(startFailed(a, prof.name, argv[0], e));
-        return;
+    // An agent started ahead for this folder: its start is behind it.
+    const spare = take(a, s, ws, prof.command);
+    const conn = spare orelse switch (start(a, ws, prof.command)) {
+        .conn => |c| c,
+        .failed => |f| return s.setError(startFailed(a, prof.name, f.exe, f.err)),
     };
     s.conn = conn;
     s.opening = true;
@@ -97,15 +93,39 @@ pub fn connect(a: *App, s: *Session, ws: *Workspace, open: Open) void {
         s.dropReplay();
         if (!keep) replayInto(a, s);
     }
-    const fs = .{ .readTextFile = false, .writeTextFile = false };
-    const info = .{ .name = "bm-relay", .title = "BM Relay", .version = version };
     const op = Op.make(a, s, open);
     op.keep_turns = keep;
-    const cb: rpc.Callback = .{ .ctx = op, .func = initialized };
+    if (spare != null) return greeted(a, conn, op, s);
+    greet(conn, prof.command, .{ .ctx = op, .func = initialized });
+}
+
+/// An agent's process, or why it did not start.
+const Started = union(enum) {
+    conn: *rpc.Conn,
+    failed: struct { exe: []const u8, err: anyerror },
+};
+
+/// Starts an agent's process in `ws`'s folder.
+fn start(a: *App, ws: *Workspace, command: []const []const u8) Started {
+    // An agent npx starts runs from npx's cache with node: npx would first
+    // ask the registry for a newer version, a second or two each time.
+    var arena: std.heap.ArenaAllocator = .init(a.gpa);
+    defer arena.deinit();
+    const argv = npx.direct(arena.allocator(), a.io, a.env, command) orelse command;
+    npx.check(a.gpa, a.io, a.env, command);
+    const conn = rpc.Conn.start(a.gpa, a.io, .{ .argv = argv, .cwd = ws.path, .env = a.env }, .{ .ctx = a, .message = onMessage, .exited = onExited }) catch |e|
+        return .{ .failed = .{ .exe = a.print("{s}", .{argv[0]}), .err = e } };
+    return .{ .conn = conn };
+}
+
+/// Greets an agent's process: `initialize`, answered to `cb`.
+fn greet(conn: *rpc.Conn, command: []const []const u8, cb: rpc.Callback) void {
+    const fs = .{ .readTextFile = false, .writeTextFile = false };
+    const info = .{ .name = "bm-relay", .title = "BM Relay", .version = version };
     // Subagents shown: Codex's adapter then sends what they do, as sessions
     // of their own. Claude Code's would hide its Task calls in that form;
     // without it, it stamps a subagent's updates with the call instead.
-    if (runsClaudeCode(prof.command))
+    if (runsClaudeCode(command))
         conn.request("initialize", .{ .protocolVersion = 1, .clientCapabilities = .{ .fs = fs, .terminal = false }, .clientInfo = info }, cb)
     else
         conn.request("initialize", .{ .protocolVersion = 1, .clientCapabilities = .{ .fs = fs, .terminal = false, .subagents = .{} }, .clientInfo = info }, cb);
@@ -149,7 +169,14 @@ fn initialized(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             s.caps = proto.parseCapabilities(s.caps_arena.allocator(), v);
         },
     }
+    greeted(a, conn, op, s);
+}
+
+/// The agent of `s` is up and greeted: its session is opened in it. And
+/// the next session's agent starts, ahead of it.
+fn greeted(a: *App, conn: *rpc.Conn, op: *Op, s: *Session) void {
     const ws = a.workspaceOf(s) orelse return op.free();
+    park(a, s.agent, ws);
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
     const servers = mcpServers(a, arena.allocator(), s.caps);
@@ -519,6 +546,7 @@ fn permission(a: *App, s: *Session, conn: *rpc.Conn, id: json.Value, params: ?js
 
 fn onExited(ctx: *anyopaque, conn: *rpc.Conn, why: []const u8) void {
     const a: *App = @ptrCast(@alignCast(ctx));
+    if (a.spare) |sp| if (sp.conn == conn) return drop(a, false);
     const s = sessionOf(a, conn) orelse return;
     s.conn = null;
     s.opening = false;
@@ -576,6 +604,7 @@ pub fn restIdle(a: *App, keep: [2]?*Session) void {
 
 /// Stops every agent not running a turn, as the app quits.
 pub fn stopAll(a: *App) void {
+    drop(a, true);
     for (a.workspaces.items) |w| for (w.sessions.items) |s| if (s.conn) |c| {
         c.stop();
         s.conn = null;
@@ -626,4 +655,117 @@ pub fn reload(a: *App, s: *Session) void {
 test {
     _ = transcript;
     _ = @import("resume_test.zig");
+}
+
+// ---------------------------------------------------------------------------
+// The spare: as dario keeps one, an agent started and greeted before the
+// session that takes it. A new session, or one opened again, on the same
+// agent in the same folder takes it and skips its agent's start: node
+// loading the adapter, a second or more on Windows. One at most, the agent
+// and folder last used: one process more, idle.
+
+pub const Spare = struct {
+    conn: *rpc.Conn,
+    agent: []u8,
+    /// Its command, its words joined by NULs: an agent set up anew since
+    /// starts anew.
+    command: []u8,
+    folder: []u8,
+    /// Its answer to `initialize`, once it came.
+    greeting: ?[]u8 = null,
+
+    fn free(sp: *Spare, gpa: std.mem.Allocator) void {
+        gpa.free(sp.agent);
+        gpa.free(sp.command);
+        gpa.free(sp.folder);
+        if (sp.greeting) |g| gpa.free(g);
+        gpa.destroy(sp);
+    }
+};
+
+fn joined(gpa: std.mem.Allocator, words: []const []const u8) ?[]u8 {
+    return std.mem.join(gpa, "\x00", words) catch null;
+}
+
+fn same(sp: *const Spare, agent_id: []const u8, folder: []const u8, command: []const []const u8) bool {
+    if (!std.mem.eql(u8, sp.agent, agent_id) or !std.mem.eql(u8, sp.folder, folder)) return false;
+    var at: usize = 0;
+    for (command, 0..) |w, i| {
+        if (i > 0) {
+            if (at >= sp.command.len or sp.command[at] != 0) return false;
+            at += 1;
+        }
+        if (!std.mem.startsWith(u8, sp.command[at..], w)) return false;
+        at += w.len;
+    }
+    return at == sp.command.len;
+}
+
+/// Starts the agent `agent_id` in `ws`'s folder, ahead of the session that
+/// will take it, unless one is there already.
+pub fn park(a: *App, agent_id: []const u8, ws: *Workspace) void {
+    if (!a.spares) return;
+    const prof = a.store.agent(agent_id) orelse return;
+    if (prof.command.len == 0) return;
+    if (a.spare) |sp| {
+        if (same(sp, agent_id, ws.path, prof.command)) return;
+        drop(a, true);
+    }
+    const sp = a.gpa.create(Spare) catch return;
+    const agent = a.gpa.dupe(u8, agent_id) catch return a.gpa.destroy(sp);
+    const command = joined(a.gpa, prof.command) orelse {
+        a.gpa.free(agent);
+        return a.gpa.destroy(sp);
+    };
+    const folder = a.gpa.dupe(u8, ws.path) catch {
+        a.gpa.free(agent);
+        a.gpa.free(command);
+        return a.gpa.destroy(sp);
+    };
+    const conn = switch (start(a, ws, prof.command)) {
+        .conn => |c| c,
+        .failed => {
+            a.gpa.free(agent);
+            a.gpa.free(command);
+            a.gpa.free(folder);
+            return a.gpa.destroy(sp);
+        },
+    };
+    sp.* = .{ .conn = conn, .agent = agent, .command = command, .folder = folder };
+    a.spare = sp;
+    greet(conn, prof.command, .{ .ctx = a, .func = spareGreeted });
+}
+
+fn spareGreeted(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
+    const a: *App = @ptrCast(@alignCast(ctx.?));
+    const sp = a.spare orelse return;
+    if (sp.conn != conn) return;
+    switch (reply) {
+        .gone => {},
+        .err => drop(a, true),
+        .ok => |v| sp.greeting = json.stringify(a.gpa, v) catch return drop(a, true),
+    }
+}
+
+/// The spare, if it suits `s` and is greeted: its connection, now the
+/// session's, its capabilities the session's.
+fn take(a: *App, s: *Session, ws: *Workspace, command: []const []const u8) ?*rpc.Conn {
+    const sp = a.spare orelse return null;
+    const greeting = sp.greeting orelse return null;
+    if (!same(sp, s.agent, ws.path, command)) return null;
+    _ = s.caps_arena.reset(.free_all);
+    const v = std.json.parseFromSliceLeaky(json.Value, s.caps_arena.allocator(), greeting, .{}) catch return null;
+    s.caps = proto.parseCapabilities(s.caps_arena.allocator(), v);
+    const conn = sp.conn;
+    a.spare = null;
+    sp.free(a.gpa);
+    return conn;
+}
+
+/// Lets the spare go: its process stopped too where `stop`.
+fn drop(a: *App, stop: bool) void {
+    const sp = a.spare orelse return;
+    a.spare = null;
+    if (stop) sp.conn.stop();
+    sp.free(a.gpa);
 }

@@ -70,6 +70,8 @@ pub fn main(init: std.process.Init) !void {
         .app = app,
         .store = .init(gpa, init.io, store_path),
         .composer = .init(gpa, ""),
+        // An agent started ahead of the next session (`agent.park`).
+        .spares = true,
     };
     defer a.deinit();
     a.store.load();
