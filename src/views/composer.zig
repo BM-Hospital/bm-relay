@@ -296,7 +296,11 @@ fn fileChip(c: *ui.Context, f: state.Attachment) bool {
     {
         const col = ui.div(c).column().grow().w(0).gap(2).clip();
         defer col.end();
-        ui.text(c, f.name, .{ .size = 13, .weight = .medium });
+        {
+            const name = ui.div(c).row().wFull();
+            defer name.end();
+            comp.fitted(c, f.name, .{ .size = 13, .weight = .medium }, .middle);
+        }
         var buf: [32]u8 = undefined;
         const ext = std.fs.path.extension(f.name);
         const kind = if (ext.len > 1) c.print("{s} · ", .{ext[1..]}) else "";
@@ -310,6 +314,7 @@ fn fileChip(c: *ui.Context, f: state.Attachment) bool {
         if (hot and comp.press(x)) gone = true;
     }
     chip.end();
+    ui.tooltip(c, chip.interaction(), f.name);
     return gone;
 }
 

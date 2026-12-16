@@ -179,3 +179,32 @@ test "settled turns kept from frame to frame show what they would built each fra
     }
     try p.frames(20);
 }
+
+test "a long file name is cut in its middle and keeps its extension" {
+    const gpa = std.testing.allocator;
+    const comp = @import("../design/components.zig");
+    const V = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            ui.themes.apply(c, t.theme());
+        }
+    };
+    var v: V = .{};
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&v, V.view), .{ .width = 400, .height = 200, .theme = t.theme(), .dark = true });
+    defer tester.deinit();
+    tester.frame();
+    const c = &tester.ctx;
+    const style: ui.TextStyle = .{ .size = 13 };
+    const name = "bao-cao-tong-hop-ket-qua-kham-chua-benh-quy-4-nam-2026-ban-chinh-thuc-final-v3.xlsx";
+    const cut = comp.shorten(c, name, style, 200, .middle);
+    try std.testing.expect(std.mem.endsWith(u8, cut, "-v3.xlsx"));
+    try std.testing.expect(std.mem.startsWith(u8, cut, "bao-cao"));
+    try std.testing.expect(std.mem.indexOf(u8, cut, "…") != null);
+    try std.testing.expect(c.text.width(cut, style) <= 201);
+    // Short enough: whole.
+    try std.testing.expectEqualStrings("a.ts", comp.shorten(c, "a.ts", style, 200, .middle));
+    // At the end, by letters, never inside one.
+    const vi = comp.shorten(c, "Tối ưu render danh sách bệnh nhân rất dài", style, 120, .end);
+    try std.testing.expect(std.mem.endsWith(u8, vi, "…"));
+    try std.testing.expect(std.unicode.utf8ValidateSlice(vi));
+}

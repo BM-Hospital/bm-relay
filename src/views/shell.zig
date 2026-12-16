@@ -48,9 +48,7 @@ pub fn statusOf(s: *const Session) state.Status {
 /// One line of text that takes the room left in its row and is cut off
 /// where it runs out.
 pub fn clipped(c: *ui.Context, text: []const u8, style: ui.TextStyle) void {
-    const b = ui.div(c).row().grow().w(0).clip().itemsCenter();
-    defer b.end();
-    ui.text(c, text, style);
+    k.fitted(c, text, style, .end);
 }
 
 /// The first letter of the user's name, in a circle.
@@ -87,7 +85,7 @@ pub fn sidebar(a: *App, c: *ui.Context) void {
     }
     nav(a, c);
     {
-        const list = ui.div(c).column().wFull().grow().h(0).scrollY();
+        const list = ui.div(c).column().wFull().grow().h(0).pr(6).scrollY();
         defer list.end();
         for (a.workspaces.items, 0..) |w, wi| group(a, c, w, wi);
         if (a.workspaces.items.len == 0) noWorkspaces(c) else addFolderRow(a, c);
@@ -156,21 +154,27 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
     const total = listedCount(w);
     const current = a.folder == wi;
     {
-        const head = ui.div(c).row().wFull().h(34).px(8).gap(8).itemsCenter().rounded(6).control();
+        const head = ui.div(c).row().wFull().h(34).pl(6).pr(4).gap(8).itemsCenter().rounded(6).control();
         const hi = head.interaction();
         _ = head.hover(t.alpha_100);
         if (hi.hovered) c.cursor = .hand;
-        k.icon(c, if (w.collapsed) "chevron-right" else "chevron-down", .{ .size = 12, .color = t.gray_700 });
-        k.icon(c, "folder", .{ .size = 15, .color = if (current) t.amber_900 else t.amber_900.alpha(0.55) });
-        clipped(c, w.name, .{ .size = 14, .weight = .semibold, .color = t.gray_1000 });
-        if (total > 0) ui.text(c, c.print("{d}", .{total}), .{ .size = 12, .weight = .medium, .color = t.gray_700 });
+        folderMark(c, w.name, current);
+        clipped(c, w.name, .{ .size = 13, .weight = .semibold, .color = if (current) t.gray_1000 else t.gray_900 });
+        // Its count, or on hover a new session in it and the fold: the
+        // plus is always built, a box that came and went would move the ids
+        // after it.
+        if (!hi.hovered and total > 0) ui.text(c, c.print("{d}", .{total}), .{ .size = 12, .weight = .medium, .color = t.gray_700 });
         {
-            const plus = ui.div(c).w(22).h(22).center().rounded(5).hover(t.alpha_300).control();
-            k.icon(c, "plus", .{ .size = 14, .color = t.gray_900 });
+            const plus = ui.div(c).w(if (hi.hovered) 22 else 0).h(22).center().rounded(5).control();
+            if (hi.hovered) {
+                _ = plus.hover(t.alpha_300);
+                k.icon(c, "plus", .{ .size = 14, .color = t.gray_900 });
+            }
             plus.end();
-            ui.tooltip(c, plus.interaction(), "New session in this folder");
-            if (k.press(plus)) sessions.newSessionIn(a, w) else if (hi.clicked) w.collapsed = !w.collapsed;
+            if (hi.hovered) ui.tooltip(c, plus.interaction(), "New session in this folder");
+            if (hi.hovered and k.press(plus)) sessions.newSessionIn(a, w) else if (hi.clicked) w.collapsed = !w.collapsed;
         }
+        k.icon(c, if (w.collapsed) "chevron-right" else "chevron-down", .{ .size = 12, .color = if (hi.hovered or w.collapsed) t.gray_700 else t.gray_700.alpha(0) });
         head.end();
         folderMenu(a, c, w, wi, hi);
     }
@@ -183,7 +187,7 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
     }
     const shown = if (w.show_all) total else @min(total, recent);
     // The sessions hang from the folder along a guide line.
-    const body = ui.div(c).row().wFull().pl(15).itemsStretch();
+    const body = ui.div(c).row().wFull().pl(15).pb(2).itemsStretch();
     defer body.end();
     ui.div(c).w(1).bg(t.alpha_300).end();
     const list = ui.div(c).column().grow().w(0).pl(6).gap(1);
@@ -202,6 +206,30 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
         r.end();
         if (k.press(r)) w.show_all = !w.show_all;
     }
+}
+
+/// Colours a folder's mark can take, one picked by its name: folders side
+/// by side tell apart at a glance, and a folder keeps its colour.
+fn markColor(name: []const u8) ui.Color {
+    return switch (std.hash.Wyhash.hash(0, name) % 7) {
+        0 => t.blue_900,
+        1 => t.green_900,
+        2 => t.amber_900,
+        3 => t.purple_900,
+        4 => t.pink_900,
+        5 => t.teal_900,
+        else => t.red_900,
+    };
+}
+
+/// A folder's mark: the first letter of its name on its colour, brighter
+/// for the folder the open session is in.
+fn folderMark(c: *ui.Context, name: []const u8, current: bool) void {
+    const hue = markColor(name);
+    const b = ui.div(c).w(20).h(20).center().rounded(5).bg(hue.alpha(if (current) 0.26 else 0.16));
+    defer b.end();
+    const letter: u8 = if (name.len > 0) std.ascii.toUpper(name[0]) else '?';
+    ui.text(c, c.print("{c}", .{letter}), .{ .size = 11, .weight = .bold, .color = hue });
 }
 
 /// Opens a folder where the system shows files.
@@ -228,7 +256,7 @@ fn folderMenu(a: *App, c: *ui.Context, w: *Workspace, wi: usize, target: ui.Inte
 fn sessionRow(a: *App, c: *ui.Context, s: *Session) void {
     c.keyed(s);
     const selected = a.page == .session and a.active == s;
-    const r = ui.div(c).row().wFull().h(32).px(8).gap(8).itemsCenter().rounded(6).control();
+    const r = ui.div(c).row().wFull().h(30).pl(6).pr(8).gap(8).itemsCenter().rounded(6).control();
     const it = r.interaction();
     const menu_open = a.menus.row.isOpen() and a.menus.row.owner == it.id;
     if (selected or menu_open) _ = r.bg(t.alpha_300);
@@ -236,7 +264,7 @@ fn sessionRow(a: *App, c: *ui.Context, s: *Session) void {
     if (it.hovered) c.cursor = .hand;
     // The open session: a bar at its start, its name brighter and bolder.
     ui.div(c).w(3).h(16).rounded(2).bg(if (selected) t.accent else t.accent.alpha(0)).end();
-    clipped(c, a.label(s), .{ .size = 14, .weight = if (selected) .medium else .regular, .color = if (selected) t.gray_1000 else t.gray_900 });
+    clipped(c, a.label(s), .{ .size = 13, .weight = if (selected) .medium else .regular, .color = if (selected) t.gray_1000 else t.gray_900 });
     {
         const tail = ui.div(c).row().h(20).gap(6).itemsCenter().justifyEnd();
         defer tail.end();

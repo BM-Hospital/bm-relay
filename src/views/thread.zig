@@ -349,20 +349,25 @@ fn thumbnails(a: *App, c: *ui.Context, turn: *Turn) void {
 }
 
 /// The files the prompt linked, under its words; a click opens one.
+/// The widest a file under a prompt is drawn.
+const chip_w: f32 = 360;
+
 fn fileChips(c: *ui.Context, turn: *Turn) void {
     const col = ui.div(c).column().itemsEnd().gap(6);
     defer col.end();
     for (turn.files.items, 0..) |f, i| {
         c.keyed(i);
-        const chip = ui.div(c).row().maxW(360).h(34).px(10).gap(8).itemsCenter().rounded(9).bg(t.alpha_100).border(t.alpha_300).hover(t.alpha_200).control();
+        // As wide as its name, up to a limit: a longer name is cut in its
+        // middle, the extension kept, and shows whole on hover.
+        const style: ui.TextStyle = .{ .size = 13 };
+        const natural = c.text.width(f.name, style) + 13 + 8 + 20 + 6;
+        const chip = ui.div(c).row().w(@min(chip_w, natural)).h(34).px(10).gap(8).itemsCenter().rounded(9).bg(t.alpha_100).border(t.alpha_300).hover(t.alpha_200).control();
         comp.icon(c, "paperclip", .{ .size = 13, .color = t.blue_900 });
-        {
-            const n = ui.div(c).clip();
-            defer n.end();
-            ui.text(c, f.name, .{ .size = 13 });
-        }
+        comp.fitted(c, f.name, style, .middle);
         chip.end();
-        if (chip.interaction().hovered) c.cursor = .hand;
+        const it = chip.interaction();
+        if (it.hovered) c.cursor = .hand;
+        if (natural > chip_w) ui.tooltip(c, it, f.name);
         if (comp.press(chip)) {
             const shell = @import("myzig").shell;
             _ = if (std.mem.startsWith(u8, f.path, "file:")) shell.openUrl(f.path) else shell.openPath(f.path);

@@ -149,6 +149,57 @@ pub fn pill(c: *ui.Context, text: []const u8, color: ui.Color) void {
     ui.text(c, text, .{ .size = 12, .weight = .medium, .color = color });
 }
 
+/// Where a line too long for its room is cut: at its end, or, for a file
+/// name, in its middle, so the extension stays.
+pub const Cut = enum { end, middle };
+
+/// One line of text that takes the room left in its row; one too long for
+/// it is cut with "…" (to the box's width as it was laid out last frame, and
+/// clipped while that is not known yet).
+pub fn fitted(c: *ui.Context, text: []const u8, style: ui.TextStyle, cut: Cut) void {
+    const b = ui.div(c).row().grow().w(0).clip().itemsCenter();
+    defer b.end();
+    // Read, not interacted with: a box that took the pointer would take the
+    // row's clicks.
+    const room = if (c.rects.get(c.node(b.index).id)) |r| r.w else 0;
+    ui.text(c, shorten(c, text, style, room, cut), style);
+}
+
+/// `text` as it fits `room` wide, "…" for what is left out; whole when it
+/// fits or `room` is not known.
+pub fn shorten(c: *ui.Context, text: []const u8, style: ui.TextStyle, room: f32, cut: Cut) []const u8 {
+    if (room <= 0 or c.text.width(text, style) <= room + 1) return text;
+    // Kept at the end: a file's extension and the few letters before it.
+    var tail: usize = text.len;
+    if (cut == .middle) {
+        const ext = std.fs.path.extension(text);
+        tail = if (ext.len > 0 and ext.len <= 10) text.len - ext.len else text.len;
+        var n: usize = 0;
+        while (tail > 0 and n < 6) : (n += 1) tail = start(text, tail - 1);
+    }
+    const end = text[tail..];
+    // The longest start that fits with the end: a search over its length.
+    var lo: usize = 0;
+    var hi: usize = tail;
+    while (lo < hi) {
+        const mid = start(text, (lo + hi + 1) / 2);
+        if (mid <= lo) {
+            hi = lo;
+            break;
+        }
+        if (c.text.width(c.print("{s}…{s}", .{ text[0..mid], end }), style) <= room) lo = mid else hi = start(text, mid - 1);
+    }
+    const head = std.mem.trimEnd(u8, text[0..lo], " -_.");
+    return c.print("{s}…{s}", .{ head, end });
+}
+
+/// The start of the character at byte `i` of `s` (UTF-8).
+fn start(s: []const u8, i: usize) usize {
+    var j = @min(i, s.len);
+    while (j > 0 and j < s.len and s[j] & 0xC0 == 0x80) j -= 1;
+    return j;
+}
+
 test {
     std.testing.refAllDecls(@This());
 }
