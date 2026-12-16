@@ -6,6 +6,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 const mainthread = @import("mainthread");
 const agent = @import("agent.zig");
+const turns = @import("turns.zig");
+const jobs = @import("../host/jobs.zig");
 const rpc = @import("../acp/rpc.zig");
 const state = @import("state.zig");
 const ct = @import("../views/changes_test.zig");
@@ -16,6 +18,15 @@ const gpa = std.testing.allocator;
 
 /// Runs the main thread's queue until `s` is open, or ten seconds passed.
 fn untilOpen(s: *state.Session) !void {
+    return until(s, isOpen);
+}
+
+fn isOpen(s: *state.Session) bool {
+    return !s.opening and s.conn != null;
+}
+
+/// Runs the main thread's queue until `done(s)`, or ten seconds passed.
+fn until(s: *state.Session, comptime done: fn (*state.Session) bool) !void {
     const W = struct {
         s: *state.Session,
         done: std.atomic.Value(bool) = .init(false),
@@ -23,7 +34,7 @@ fn untilOpen(s: *state.Session) !void {
 
         fn check(ctx: ?*anyopaque) callconv(.c) void {
             const w: *@This() = @ptrCast(@alignCast(ctx.?));
-            if (w.timed_out.load(.acquire) or (!w.s.opening and w.s.conn != null)) return w.done.store(true, .release);
+            if (w.timed_out.load(.acquire) or done(w.s)) return w.done.store(true, .release);
             if (!mainthread.post(w, check)) w.done.store(true, .release);
         }
 
@@ -114,4 +125,70 @@ test "a session the agent won't resume loads, its turns replayed" {
     try std.testing.expect(std.mem.indexOf(u8, r.log, "session/load") != null);
     // The mock's history replaces the one shown.
     try std.testing.expectEqualStrings("An earlier prompt", r.prompts[0]);
+}
+
+fn sentAndAnswered(s: *state.Session) bool {
+    // Answered, or asking to run a tool: the mock's prompt does.
+    return s.id != null and s.queue.items.len == 0 and s.thread.turns.items.len > 0 and (s.permission != null or !s.thread.running());
+}
+
+test "a prompt sent while a new session's agent starts waits, then goes" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir_path = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir_path);
+    const mock = try std.Io.Dir.cwd().realPathFileAlloc(io, "tools/mock-acp.mjs", gpa);
+    defer gpa.free(mock);
+
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.setAgents(&.{.{ .id = "mock", .name = "Mock", .command = &.{ "node", mock } }});
+    a.store.data.mute = true; // no window to tell
+    // What the agent offered last time.
+    a.store.setAgentOptions("mock",
+        \\{"sessionId":"x","models":{"currentModelId":"m1","availableModels":[{"modelId":"m1","name":"One"},{"modelId":"m2","name":"Two"}]}}
+    );
+    const ws = a.workspaces.items[0];
+    gpa.free(ws.path);
+    ws.path = try gpa.dupe(u8, dir_path);
+    ws.name = std.fs.path.basename(ws.path);
+
+    const s = state.Session.create(gpa, 1, "mock");
+    try ws.sessions.append(gpa, s);
+    a.active = s;
+    agent.connect(a, s, ws, .new);
+    if (s.conn == null) return error.SkipZigTest; // no node
+    // Its models show at once, before the agent is up.
+    try std.testing.expect(s.opening);
+    try std.testing.expect(s.option("model") != null);
+    // And a prompt is taken.
+    try std.testing.expect(s.starting());
+    try std.testing.expect(turns.submit(a, "hello while starting"));
+    try std.testing.expectEqual(@as(usize, 1), s.queue.items.len);
+    try until(s, sentAndAnswered);
+    try std.testing.expect(s.err == null);
+    try std.testing.expectEqualStrings("hello while starting", s.thread.turns.items[0].prompt.items);
+    if (s.conn) |c| c.stop();
+    s.conn = null;
+    rpc.settle(io, 5000);
+    // The folder's git look the turn began: its end too, before the app's.
+    jobs.drain(io, 10);
+    flush();
+}
+
+/// Runs what waits in the main thread's queue.
+fn flush() void {
+    const F = struct {
+        var done: std.atomic.Value(bool) = .init(false);
+        fn mark(_: ?*anyopaque) callconv(.c) void {
+            done.store(true, .release);
+        }
+    };
+    F.done.store(false, .release);
+    if (!mainthread.post(null, F.mark)) return;
+    mainthread.runUntil(&F.done);
 }

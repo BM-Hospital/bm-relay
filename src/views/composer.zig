@@ -374,7 +374,8 @@ fn sendButton(a: *App, c: *ui.Context) void {
     const running = if (s) |x| x.thread.running() else false;
     const drafted = a.composer.len() > 0 or a.attachments.items.len > 0;
     const stop = running and !drafted;
-    const ready = if (s) |x| x.live() else false;
+    // Starting, a new session takes its prompt: it waits for the agent.
+    const ready = if (s) |x| x.live() or x.starting() else false;
     // A draft typed while it runs goes in the queue; stopping stays a press away.
     if (running and drafted) stopButton(a, c);
     const b = ui.div(c).w(32).h(32).center().rounded(16).bg(if (ready or stop) t.accent else t.gray_500).control();

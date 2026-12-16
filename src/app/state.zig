@@ -280,6 +280,12 @@ pub const Session = struct {
     pub fn live(s: *const Session) bool {
         return s.conn != null and !s.opening;
     }
+
+    /// A new session whose agent is still starting: a prompt sent now
+    /// waits in the queue, and goes once it is up.
+    pub fn starting(s: *const Session) bool {
+        return s.conn != null and s.opening and s.id == null;
+    }
 };
 
 pub const Workspace = struct {

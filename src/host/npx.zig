@@ -111,9 +111,11 @@ fn cut(v: []const u8) []const u8 {
     return v[0..end];
 }
 
-/// Packages npm said have a newer version than the cached one, this run:
-/// they start through npx, which fetches it.
-var stale: std.StringHashMapUnmanaged(void) = .empty;
+/// Packages npm said have a newer version than the cached one, this run,
+/// and that version: they start through npx, which fetches it, until a copy
+/// of it is in the cache (then from there again: npx would ask the
+/// registry each time, a second or more for every session).
+var stale: std.StringHashMapUnmanaged([]const u8) = .empty;
 /// Packages already asked about, this run.
 var asked: std.StringHashMapUnmanaged(void) = .empty;
 /// The script found in npx's cache for each package, this run: finding it
@@ -132,9 +134,18 @@ fn locked() void {
 pub fn direct(a: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, argv: []const []const u8) ?[]const []const u8 {
     const call = callOf(argv) orelse return null;
     locked();
+    const want = if (stale.get(call.package)) |v| a.dupe(u8, v) catch null else null;
     const old = stale.contains(call.package);
     lock.unlock();
-    if (old) return null;
+    if (old) {
+        // Fetched since? Then it starts from the cache like any other.
+        const latest = want orelse return null;
+        const cache = cacheDir(a, env) orelse return null;
+        const copy = cached(a, io, cache, call.package) orelse return null;
+        if (newer(latest, copy.version)) return null;
+        fresh(call.package);
+        keep(call.package, copy.script);
+    }
     const script = known(a, io, call.package) orelse found: {
         const cache = cacheDir(a, env) orelse return null;
         const copy = cached(a, io, cache, call.package) orelse return null;
@@ -156,6 +167,13 @@ fn known(a: std.mem.Allocator, io: Io, package: []const u8) ?[]const u8 {
     const script = hit orelse return null;
     Io.Dir.cwd().access(io, script, .{}) catch return null;
     return script;
+}
+
+/// `package`'s newer version is in the cache now: no longer stale.
+fn fresh(package: []const u8) void {
+    locked();
+    defer lock.unlock();
+    if (stale.fetchRemove(package)) |kv| kept_gpa.free(kv.value);
 }
 
 fn keep(package: []const u8, script: []const u8) void {
@@ -199,7 +217,10 @@ pub fn deinit(gpa: std.mem.Allocator) void {
     var it = asked.keyIterator();
     while (it.next()) |k| gpa.free(k.*);
     asked.deinit(gpa);
-    stale.deinit(gpa);
+    // Its keys are `asked`'s; its versions its own.
+    var vs = stale.valueIterator();
+    while (vs.next()) |v| kept_gpa.free(v.*);
+    stale.deinit(kept_gpa);
     var ks = scripts.iterator();
     while (ks.next()) |e| {
         kept_gpa.free(e.key_ptr.*);
@@ -233,9 +254,12 @@ const Job = struct {
         if (!r.term.success()) return;
         const latest = std.mem.trim(u8, r.stdout, " \r\n\t");
         if (latest.len == 0 or !newer(latest, copy.version)) return;
+        const v = kept_gpa.dupe(u8, latest) catch return;
         locked();
         defer lock.unlock();
-        stale.put(j.gpa, j.package, {}) catch {};
+        const gop = stale.getOrPut(kept_gpa, j.package) catch return kept_gpa.free(v);
+        if (gop.found_existing) kept_gpa.free(gop.value_ptr.*);
+        gop.value_ptr.* = v;
     }
 };
 
@@ -251,4 +275,49 @@ test "an npx command, its package and the newest cached copy" {
     try std.testing.expect(!newer("2.9.0", "2.9.0"));
     try std.testing.expect(newer("2.10.0-beta.1", "2.9.9"));
     try std.testing.expect(!newer("1.0", "1.0.1"));
+}
+
+test "a package newer on npm starts through npx until its copy is cached" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const cache = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(cache);
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("npm_config_cache", cache);
+    const pkg = "@test/stale-acp";
+    const Copy = struct {
+        fn put(dir: Io.Dir, hash: []const u8, version: []const u8) !void {
+            var buf: [256]u8 = undefined;
+            const home = try std.fmt.bufPrint(&buf, "_npx/{s}/node_modules/@test/stale-acp", .{hash});
+            try dir.createDirPath(io, home);
+            var sub = try dir.openDir(io, home, .{});
+            defer sub.close(io);
+            var m: [128]u8 = undefined;
+            try sub.writeFile(io, .{ .sub_path = "package.json", .data = try std.fmt.bufPrint(&m, "{{\"version\":\"{s}\",\"bin\":\"cli.js\"}}", .{version}) });
+            try sub.writeFile(io, .{ .sub_path = "cli.js", .data = "" });
+        }
+    };
+    try Copy.put(tmp.dir, "a1", "1.0.0");
+    defer deinit(gpa);
+    // npm says 1.1.0 is out, as `check` finds.
+    {
+        const v = try kept_gpa.dupe(u8, "1.1.0");
+        locked();
+        defer lock.unlock();
+        try stale.put(kept_gpa, pkg, v);
+    }
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const argv: []const []const u8 = &.{ "npx", "-y", pkg };
+    try std.testing.expect(direct(arena.allocator(), io, &env, argv) == null);
+    // npx fetched it: from the cache again.
+    try Copy.put(tmp.dir, "b2", "1.1.0");
+    const run = direct(arena.allocator(), io, &env, argv) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOf(u8, run[1], "b2") != null);
+    locked();
+    defer lock.unlock();
+    try std.testing.expect(!stale.contains(pkg));
 }

@@ -85,6 +85,9 @@ pub fn connect(a: *App, s: *Session, ws: *Workspace, open: Open) void {
     };
     s.conn = conn;
     s.opening = true;
+    // A new session's options are those the agent offered last time: its
+    // models show, and can be picked, while the agent starts.
+    if (open == .new) showOptions(a, s);
     // Put down while idle, its turns still here as they were: they need no
     // replay, which for a long session is most of its opening.
     const keep = open == .load and s.rested and s.thread.turns.items.len > 0;
@@ -174,7 +177,8 @@ fn initialized(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             // (`create`), so sessions nobody wrote in are not kept by it.
             op.free();
             s.opening = false;
-            showOptions(a, s);
+            // A prompt sent while it started: the session it asks for.
+            if (s.queue.items.len > 0) create(a, s);
             if (a.first_prompt) |p| {
                 a.first_prompt = null;
                 defer a.gpa.free(p);

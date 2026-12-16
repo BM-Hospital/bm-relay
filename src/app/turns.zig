@@ -18,12 +18,14 @@ const draft = @import("draft.zig");
 /// runs, steering (fx) or the queue. False when nothing could take it.
 pub fn submit(a: *App, text_in: []const u8) bool {
     const s = a.active orelse return false;
-    if (!s.live()) return false;
+    const starting = s.starting();
+    if (!s.live() and !starting) return false;
     const text = std.mem.trim(u8, text_in, " \r\n\t");
     const running = s.thread.running();
-    if (text.len == 0 and a.attachments.items.len == 0) return !running and sendNext(a, s);
+    if (text.len == 0 and a.attachments.items.len == 0) return !running and !starting and sendNext(a, s);
     const images = a.attachments.toOwnedSlice(a.gpa) catch return false;
-    // No session yet: the prompt waits for the one it asks the agent for.
+    // No session yet: the prompt waits for the one it asks the agent for
+    // (asked for as the agent is up, if it is still starting).
     if (s.id == null) {
         s.queue.append(a.gpa, .{ .text = a.gpa.dupe(u8, text) catch return false, .images = images }) catch return false;
         @import("agent.zig").create(a, s);
