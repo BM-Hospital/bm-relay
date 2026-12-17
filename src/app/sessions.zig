@@ -86,6 +86,8 @@ const FolderJob = struct {
     home: []const u8,
     arena: std.heap.ArenaAllocator,
     branch: ?[]u8 = null,
+    /// The repository's page on GitHub, if origin is there.
+    repo: ?[]u8 = null,
     skills: []pickers.Skill = &.{},
     files: []const []const u8 = &.{},
     status: ?[]git.Change = null,
@@ -117,6 +119,10 @@ fn folderWork(j: *FolderJob) void {
     const gpa = j.a.gpa;
     const io = j.a.io;
     j.branch = git.branch(gpa, io, j.path);
+    if (git.originUrl(gpa, io, j.path)) |o| {
+        defer gpa.free(o);
+        j.repo = github.webUrl(gpa, o);
+    }
     const ar = j.arena.allocator();
     j.skills = pickers.skills(ar, io, j.path, j.home);
     const files = git.tracked(gpa, io, j.path);
@@ -136,12 +142,14 @@ fn folderDone(j: *FolderJob) void {
     }
     if (!alive(a, j.w)) {
         if (j.branch) |b| a.gpa.free(b);
+        if (j.repo) |r| a.gpa.free(r);
         if (j.status) |st| git.freeChanges(a.gpa, st);
         j.arena.deinit();
         return;
     }
     const w = j.w;
     w.setBranch(j.branch);
+    w.setRepo(j.repo);
     lookUpPr(a, w);
     w.found.deinit();
     w.found = j.arena;

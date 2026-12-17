@@ -131,11 +131,11 @@ pub fn switchOn(c: *ui.Context, on: bool) bool {
 
 /// Work under way, in blue: the turn, a step, a session starting.
 pub fn spinner(c: *ui.Context, size: f32) void {
-    ui.spinner(c, .{ .size = size, .color = t.blue_900 });
+    @import("fx.zig").spinner(c, size, t.blue_900);
 }
 
 pub fn spinnerIn(c: *ui.Context, size: f32, color: ui.Color) void {
-    ui.spinner(c, .{ .size = size, .color = color });
+    @import("fx.zig").spinner(c, size, color);
 }
 
 /// A hairline across its parent.

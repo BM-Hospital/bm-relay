@@ -90,6 +90,8 @@ pub const Data = struct {
     motion: bool = true,
     /// Snow over the composer.
     snow: bool = true,
+    /// The snow's colours, and the working ring's (`fx.Hue`).
+    snow_hue: []const u8 = "rose",
     /// The sidebar's width in points, as last dragged.
     sidebar_width: f32 = 264,
 };

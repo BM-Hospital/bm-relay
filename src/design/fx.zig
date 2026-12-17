@@ -39,9 +39,9 @@ pub fn ring(c: *ui.Context, size: f32, radius: f32, on: bool) ui.Div {
         gradient(c, box, .{ .kind = .conic, .start = turn, .oklab = true, .stops = &.{
             .{ .color = track, .at = 0 },
             .{ .color = track, .at = 0.6 },
-            .{ .color = t.purple_900.alpha(0.5), .at = 0.72 },
-            .{ .color = t.pink_900, .at = 0.92 },
-            .{ .color = t.pink_900.mix(.white, 0.45), .at = 1 },
+            .{ .color = purple.alpha(0.5), .at = 0.72 },
+            .{ .color = pink, .at = 0.92 },
+            .{ .color = blush.mix(.white, 0.4), .at = 1 },
         } });
         tick(c);
     }
@@ -66,9 +66,53 @@ pub const snow_h: f32 = 66;
 /// The card's corner radius: the snow keeps inside its straight edge.
 const corner: f32 = 20;
 
-const purple = ui.Color.hex(0xa646c4);
-const pink = ui.Color.hex(0xeb6db8);
-const blush = ui.Color.hex(0xf498ce);
+/// The snow's colours, and the working ring's: three, across the drift.
+pub const Hue = enum {
+    rose,
+    ice,
+    mint,
+    amber,
+    lilac,
+    pearl,
+
+    pub fn name(h: Hue) []const u8 {
+        return switch (h) {
+            .rose => "Rose",
+            .ice => "Ice",
+            .mint => "Mint",
+            .amber => "Amber",
+            .lilac => "Lilac",
+            .pearl => "Pearl",
+        };
+    }
+
+    pub fn colors(h: Hue) [3]ui.Color {
+        return switch (h) {
+            .rose => .{ .hex(0xa646c4), .hex(0xeb6db8), .hex(0xf498ce) },
+            .ice => .{ .hex(0x4f7cff), .hex(0x5fb2ff), .hex(0x9fe3ff) },
+            .mint => .{ .hex(0x16a37a), .hex(0x35cf9c), .hex(0x9ff0cf) },
+            .amber => .{ .hex(0xe0662a), .hex(0xf5a524), .hex(0xffd27a) },
+            .lilac => .{ .hex(0x6d54d8), .hex(0xac85f6), .hex(0xe0c8ff) },
+            .pearl => .{ .hex(0x8f9bb3), .hex(0xc3cddd), .hex(0xf1f5fb) },
+        };
+    }
+
+    pub fn parse(s: []const u8) Hue {
+        return std.meta.stringToEnum(Hue, s) orelse .rose;
+    }
+};
+
+/// The colours in use, set from Settings each frame (`use`).
+var purple = ui.Color.hex(0xa646c4);
+var pink = ui.Color.hex(0xeb6db8);
+var blush = ui.Color.hex(0xf498ce);
+
+pub fn use(h: Hue) void {
+    const cs = h.colors();
+    purple = cs[0];
+    pink = cs[1];
+    blush = cs[2];
+}
 
 /// The three colours across the drift, `u` from 0 to 1.
 fn hueAt(u: f32) ui.Color {
@@ -234,7 +278,7 @@ fn ellipse(p: *ui.Painter, x: f32, foot: f32, rx: f32, ry: f32, inner: ui.Color,
     }, .transform = .{ .d = k, .f = foot * (1 - k) } } });
 }
 
-const Frozen = struct { w: f32, h: f32, dark: bool };
+const Frozen = struct { w: f32, h: f32, dark: bool, hue: [3]ui.Color };
 
 /// What stays still: the light behind the drift, the drift, the frost.
 fn drawFrozen(f: Frozen, p: *ui.Painter) void {
@@ -242,7 +286,7 @@ fn drawFrozen(f: Frozen, p: *ui.Painter) void {
     const left = corner + 2;
     const right = f.w - corner - 2;
     const span = @max(40, right - left);
-    const whiten: f32 = if (f.dark) 0.32 else 0.12;
+    const whiten: f32 = if (f.dark) 0.32 else 0;
     // The light behind, in three colours along the edge.
     p.save();
     p.clipRect(.{ .x = corner, .y = 0, .w = f.w - 2 * corner, .h = foot });
@@ -266,7 +310,7 @@ fn drawFrozen(f: Frozen, p: *ui.Painter) void {
     body.lineTo(right, foot + 0.5);
     body.lineTo(left, foot + 0.5);
     body.close();
-    const a: f32 = if (f.dark) 0.88 else 0.78;
+    const a: f32 = if (f.dark) 0.88 else 0.55;
     const tint = [3]ui.Color{ purple.mix(.white, whiten), pink.mix(.white, whiten + 0.04), blush.mix(.white, whiten + 0.1) };
     p.fill(&body, .{ .linear = .{ .from = .{ left, 0 }, .to = .{ right, 0 }, .stops = &.{
         .{ .offset = 0, .color = tint[0].alpha(0) },
@@ -277,7 +321,8 @@ fn drawFrozen(f: Frozen, p: *ui.Painter) void {
         .{ .offset = 0.94, .color = tint[2].alpha(a * 0.6) },
         .{ .offset = 1, .color = tint[2].alpha(0) },
     } } });
-    const lit = [3]ui.Color{ purple.mix(.white, 0.58), pink.mix(.white, 0.64), blush.mix(.white, 0.68) };
+    // Lit in the dark; on white, the crest is the colour itself, deeper.
+    const lit = if (f.dark) [3]ui.Color{ purple.mix(.white, 0.58), pink.mix(.white, 0.64), blush.mix(.white, 0.68) } else [3]ui.Color{ purple, pink, pink.mix(blush, 0.5) };
     p.stroke(&crest, .{ .linear = .{ .from = .{ left, 0 }, .to = .{ right, 0 }, .stops = &.{
         .{ .offset = 0, .color = lit[0].alpha(0) },
         .{ .offset = 0.14, .color = lit[0].alpha(0.86) },
@@ -388,7 +433,7 @@ pub fn snow(c: *ui.Context, s: *Snow, w: f32, h: f32, moving: bool) void {
     } else s.last = c.time;
     const box = ui.div(c).w(w).h(snow_h + h);
     defer box.end();
-    _ = ui.canvas(c, .{ .w = w, .h = snow_h + h }, .{}, Frozen{ .w = w, .h = snow_h + h, .dark = t.is_dark }, drawFrozen);
+    _ = ui.canvas(c, .{ .w = w, .h = snow_h + h }, .{}, Frozen{ .w = w, .h = snow_h + h, .dark = t.is_dark, .hue = .{ purple, pink, blush } }, drawFrozen);
     const over = ui.div(c).absolute().offset(0, 0).w(w).h(snow_h);
     _ = ui.canvas(c, .{ .w = w, .h = snow_h }, .{}, Falling{ .s = s, .w = w, .dark = t.is_dark }, drawFalling);
     over.end();
@@ -409,4 +454,36 @@ test "a key throws a puff of snow, a draft sent more, and they settle" {
     try std.testing.expect(!s.busy());
     // The flakes stay over the card, inside its corners.
     for (s.flakes) |f| try std.testing.expect(f.x >= corner and f.x <= 600 - corner and f.y <= snow_h);
+}
+
+/// Work under way: an arc a quarter and more of the way round, fading to
+/// its tail, turning once in 0.8 s, on a faint track.
+pub fn spinner(c: *ui.Context, size: f32, color: ui.Color) void {
+    const turn: f32 = @floatCast(@mod(c.time, 0.8) / 0.8);
+    // 32 steps a turn: smooth, and the same picture each step, drawn once.
+    const step = @floor(turn * 32) / 32;
+    c.frameIn(@floatCast(@max(0.004, (@floor(turn * 32) + 1) / 32 * 0.8 - @mod(c.time, 0.8))));
+    _ = ui.canvas(c, .{ .w = size, .h = size }, .{}, Arc{ .turn = step, .color = color }, drawArc);
+}
+
+const Arc = struct { turn: f32, color: ui.Color };
+
+fn drawArc(a: Arc, p: *ui.Painter) void {
+    const r = p.size.w / 2;
+    const width = @max(1.4, r * 0.24);
+    const ring_r = r - width / 2 - 0.25;
+    var track = p.path();
+    track.circle(r, r, ring_r);
+    p.stroke(&track, .color(a.color.alpha(0.16)), .{ .width = width });
+    // The arc in pieces, each brighter toward the head.
+    const head = a.turn * std.math.tau - std.math.pi / 2.0;
+    const sweep: f32 = std.math.pi * 0.62;
+    const pieces: usize = 10;
+    for (0..pieces) |k| {
+        const f0 = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(pieces));
+        const f1 = @as(f32, @floatFromInt(k + 1)) / @as(f32, @floatFromInt(pieces));
+        var seg = p.path();
+        seg.arc(r, r, ring_r, head - sweep + sweep * f0, head - sweep + sweep * f1 + 0.02, false);
+        p.stroke(&seg, .color(a.color.alpha(0.12 + 0.88 * f1 * f1)), .{ .width = width, .cap = if (k == pieces - 1) .round else .butt });
+    }
 }

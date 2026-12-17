@@ -32,6 +32,7 @@ pub const all = [_]Icon{
     .{ .name = "chevron-down", .svg = lucide.svg("chevron-down") },
     .{ .name = "chevron-right", .svg = lucide.svg("chevron-right") },
     .{ .name = "chevron-left", .svg = lucide.svg("chevron-left") },
+    .{ .name = "github", .svg = lucide.svg("github") },
     .{ .name = "branch", .svg = lucide.svg("git-branch") },
     .{ .name = "arrow-up", .svg = lucide.svg("arrow-up") },
     .{ .name = "arrow-down", .svg = lucide.svg("arrow-down") },
