@@ -73,16 +73,21 @@ fn toggleSidebar(a: *App, c: *ui.Context) void {
 // The sidebar.
 
 pub fn sidebar(a: *App, c: *ui.Context) void {
-    const col = ui.div(c).column().wFull().hFull().px(8).pb(8);
-    defer col.end();
+    const outer = ui.div(c).column().wFull().hFull();
+    defer outer.end();
     {
-        const top = ui.div(c).row().wFull().h(48).pl(8).pr(4).gap(8).itemsCenter();
+        // As tall as the panel's top margin and its header: the lines under
+        // both run on as one, across the window.
+        const top = ui.div(c).row().wFull().h(8 + header_h).pl(16).pr(12).gap(8).itemsCenter();
         defer top.end();
         k.logo(c, 20);
         ui.text(c, "BM Relay", .{ .size = 14, .weight = .semibold });
         ui.spacer(c);
         toggleSidebar(a, c);
     }
+    rule(c);
+    const col = ui.div(c).column().wFull().grow().h(0).px(8).pt(6).pb(8);
+    defer col.end();
     nav(a, c);
     {
         const list = ui.div(c).column().wFull().grow().h(0).pr(6).scrollY();
@@ -90,6 +95,9 @@ pub fn sidebar(a: *App, c: *ui.Context) void {
         for (a.workspaces.items, 0..) |w, wi| group(a, c, w, wi);
         if (a.workspaces.items.len == 0) noWorkspaces(c) else addFolderRow(a, c);
     }
+    // The account apart from the list: a line, then a card of its own.
+    ui.div(c).wFull().h(1).bg(t.alpha_300).end();
+    ui.div(c).wFull().h(8).end();
     accountRow(a, c);
 }
 
@@ -348,9 +356,8 @@ fn startRename(a: *App, s: *Session) void {
 
 /// Who is using the app, and what the session runs on: opens Settings.
 fn accountRow(a: *App, c: *ui.Context) void {
-    const r = ui.div(c).row().wFull().h(44).px(8).gap(10).itemsCenter().rounded(8).control();
-    if (a.page == .settings) _ = r.bg(t.alpha_200);
-    _ = r.hover(t.alpha_200);
+    const r = ui.div(c).row().wFull().h(48).px(8).gap(10).itemsCenter().rounded(10).bg(t.alpha_100).border(t.alpha_300).control();
+    if (a.page == .settings) _ = r.bg(t.alpha_200) else _ = r.hover(t.alpha_200);
     avatar(a, c);
     {
         const col = ui.div(c).column().grow().w(0).clip();
@@ -457,6 +464,9 @@ fn foldersButton(a: *App, c: *ui.Context) void {
 // ---------------------------------------------------------------------------
 // The header.
 
+/// The header's height, in the panel; the sidebar's top matches it.
+const header_h = 44;
+
 /// The line under the header, setting it apart from what is below.
 fn rule(c: *ui.Context) void {
     ui.div(c).wFull().h(1).bg(t.alpha_300).end();
@@ -464,7 +474,7 @@ fn rule(c: *ui.Context) void {
 
 fn plainHeader(c: *ui.Context, label: []const u8) void {
     defer rule(c);
-    const bar = ui.div(c).row().wFull().h(44).pl(20).pr(10).gap(8).itemsCenter();
+    const bar = ui.div(c).row().wFull().h(header_h).pl(20).pr(10).gap(8).itemsCenter();
     defer bar.end();
     clipped(c, label, .{ .size = 13, .color = t.gray_900 });
 }
@@ -472,7 +482,7 @@ fn plainHeader(c: *ui.Context, label: []const u8) void {
 /// A new session's header: where it starts, and the branch to switch.
 fn newHeader(a: *App, c: *ui.Context, w: *Workspace, label: []const u8) void {
     defer rule(c);
-    const bar = ui.div(c).row().wFull().h(44).pl(20).pr(10).gap(8).itemsCenter();
+    const bar = ui.div(c).row().wFull().h(header_h).pl(20).pr(10).gap(8).itemsCenter();
     defer bar.end();
     clipped(c, label, .{ .size = 13, .color = t.gray_900 });
     branches.button(a, c, w, .{ .menu = &a.menus.branch, .chars = 32, .height = 28 });
@@ -485,7 +495,7 @@ pub fn header(a: *App, c: *ui.Context) void {
     if (s.isEmpty()) return newHeader(a, c, w, c.print("{s} · New session on {s}", .{ w.name, a.agentName(s.agent) }));
 
     defer rule(c);
-    const bar = ui.div(c).row().wFull().h(44).pl(20).pr(10).gap(8).itemsCenter();
+    const bar = ui.div(c).row().wFull().h(header_h).pl(20).pr(10).gap(8).itemsCenter();
     defer bar.end();
     ui.text(c, w.name, .{ .size = 13, .color = t.gray_900 });
     k.icon(c, "chevron-right", .{ .size = 12, .color = t.gray_600 });
