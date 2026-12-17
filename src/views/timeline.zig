@@ -369,7 +369,8 @@ fn resultRow(c: *ui.Context, r: results.Result, below: bool) void {
 fn diffRow(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) void {
     const pad = ui.div(c).wFull().pl(26).pt(2).pb(8);
     defer pad.end();
-    const box = ui.div(c).column().wFull().rounded(8).border(t.alpha_200).clip();
+    // A pixel in, so its lines' colours leave the border whole.
+    const box = ui.div(c).column().wFull().p(1).rounded(8).border(t.alpha_300).clip();
     defer box.end();
     diff.block(c, lines, max);
     if (max) |m| if (lines.len > m) diff.moreLines(c, lines.len - m);
@@ -389,7 +390,7 @@ fn runCard(a: *App, c: *ui.Context, s: *Session, x: *Tool) void {
     // so its words wrap at the card's width.
     if (bar(c, "Command", if (x.exit) |code| (if (code != 0) c.print("exit {d}", .{code}) else null) else null, "Copy the command")) @import("myzig").clipboard.writeText(command);
     {
-        const d = ui.div(c).column().wFull().px(12).pb(10).bg(t.alpha_100);
+        const d = ui.div(c).column().wFull().px(12).pb(10);
         defer d.end();
         c.node(d.index).style.selectable = true;
         ui.text(c, c.print("$ {s}", .{command}), .{ .size = 12, .mono = true, .color = t.gray_1000, .wrap = true, .leading = 1.45 });
@@ -416,7 +417,7 @@ fn runCard(a: *App, c: *ui.Context, s: *Session, x: *Tool) void {
 /// A card's bar: what the part under it is, a note in red, and a button
 /// that copies it. True when pressed.
 fn bar(c: *ui.Context, name: []const u8, note: ?[]const u8, copy: []const u8) bool {
-    const row = ui.div(c).row().wFull().h(30).pl(12).pr(2).gap(8).itemsCenter().bg(if (std.mem.eql(u8, name, "Command")) t.alpha_100 else t.background_100);
+    const row = ui.div(c).row().wFull().h(30).pl(12).pr(2).gap(8).itemsCenter();
     defer row.end();
     ui.text(c, name, .{ .size = 11, .weight = .medium, .color = t.gray_600 });
     ui.div(c).grow().end();
