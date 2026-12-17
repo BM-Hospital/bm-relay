@@ -198,7 +198,7 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
     const body = ui.div(c).row().wFull().pl(15).pb(2).itemsStretch();
     defer body.end();
     ui.div(c).w(1).bg(t.alpha_300).end();
-    const list = ui.div(c).column().grow().w(0).pl(6).gap(1);
+    const list = ui.div(c).column().grow().w(0).pl(4).gap(1);
     defer list.end();
     var n: usize = 0;
     for (w.sessions.items) |s| {
@@ -264,7 +264,7 @@ fn folderMenu(a: *App, c: *ui.Context, w: *Workspace, wi: usize, target: ui.Inte
 fn sessionRow(a: *App, c: *ui.Context, s: *Session) void {
     c.keyed(s);
     const selected = a.page == .session and a.active == s;
-    const r = ui.div(c).row().wFull().h(30).pl(6).pr(8).gap(8).itemsCenter().rounded(6).control();
+    const r = ui.div(c).row().wFull().h(30).pl(4).pr(8).gap(6).itemsCenter().rounded(6).control();
     const it = r.interaction();
     const menu_open = a.menus.row.isOpen() and a.menus.row.owner == it.id;
     if (selected or menu_open) _ = r.bg(t.alpha_300);
