@@ -56,8 +56,8 @@ pub fn ringBase(c: *ui.Context, size: f32, radius: f32) ui.Div {
 
 // Snow over the composer. A drift lies along the card's top edge, a faint
 // light of the effects' colours behind it, frost in the card's top
-// corners: all of it still, drawn once (`frozen`). Flakes fall onto the
-// drift, swaying; a key typed throws a puff of snow up where the draft
+// corners: still, drawn once (`frozen`). The drift rolls slowly like a
+// sea's waves; flakes fall onto it, swaying; a key typed throws a puff of snow up where the draft
 // ends, with a flash of light, and a draft sent throws more: these move,
 // drawn each frame (`falling`), 24 frames a second, 40 while puffs fly.
 
@@ -119,13 +119,17 @@ fn hueAt(u: f32) ui.Color {
     return if (u < 0.5) purple.mix(pink, u * 2) else pink.mix(blush, (u - 0.5) * 2);
 }
 
-/// The drift's height at `u` along it, from 0 to 1: bumps of snow, its
-/// ends sinking smoothly to nothing.
-fn drift(u: f32) f32 {
+/// The drift's height at `u` along it, from 0 to 1, `wave` seconds into
+/// its swell: it floats, rising and sinking like snow on a slow sea, a
+/// long swell passing along it while its bumps drift a little, its ends
+/// sinking smoothly to nothing.
+fn drift(u: f32, wave: f32) f32 {
     const e = @min(1, @min(u / 0.14, (1 - u) / 0.14));
     const s = e * e * (3 - 2 * e);
-    const bumps = 0.58 + 0.22 * @sin(u * std.math.pi * 5 + 0.35) + 0.13 * @sin(u * std.math.pi * 11 + 1.8) + 0.07 * @cos(u * std.math.pi * 19 - 0.6);
-    return s * s * @max(0.24, bumps);
+    const bumps = 0.58 + 0.22 * @sin(u * std.math.pi * 5 + 0.35 - wave * 0.35) + 0.13 * @sin(u * std.math.pi * 11 + 1.8 + wave * 0.5) + 0.07 * @cos(u * std.math.pi * 19 - 0.6 - wave * 0.7);
+    const swell = 1 + 0.34 * @sin(wave * 1.15 - u * std.math.pi * 1.6);
+    const bob = 1 + 0.14 * @sin(wave * 0.7 + 1.3);
+    return s * s * @max(0.24, bumps) * swell * bob;
 }
 
 const drift_h: f32 = 8.4;
@@ -150,6 +154,9 @@ pub const Snow = struct {
     seed: u32 = 20261211,
     started: bool = false,
     last: f64 = 0,
+    /// Seconds the drift has rolled: on only while the snow moves, so it
+    /// picks up where it stopped.
+    wave: f32 = 0,
     /// The draft's length as last seen: longer, a key was typed; emptied, sent.
     len: usize = 0,
 
@@ -181,7 +188,7 @@ pub const Snow = struct {
             const star = rand(&s.seed) < @as(f32, if (big) 0.36 else 0.24);
             s.puffs[s.n_puffs] = .{
                 .x = left + at * @max(40, w - 2 * left),
-                .y = snow_h - drift_h * drift(at),
+                .y = snow_h - drift_h * drift(at, s.wave),
                 .vx = (rand(&s.seed) - 0.5) * @as(f32, if (big) 68 else 48),
                 .vy = -(if (big) 34 + rand(&s.seed) * 48 else 22 + rand(&s.seed) * 34),
                 .r = if (star) 0.95 + rand(&s.seed) * 0.48 else 0.58 + rand(&s.seed) * 0.42,
@@ -212,6 +219,7 @@ pub const Snow = struct {
         }
         const dt: f32 = @floatCast(std.math.clamp(now - s.last, 0.004, 0.05));
         s.last = now;
+        s.wave = @mod(s.wave + dt, 1000 * std.math.tau);
         const t_: f32 = @floatCast(@mod(now, 1000));
         const left = corner + 2;
         const right = w - corner - 2;
@@ -288,13 +296,12 @@ fn ellipse(p: *ui.Painter, x: f32, foot: f32, rx: f32, ry: f32, inner: ui.Color,
 
 const Frozen = struct { w: f32, h: f32, dark: bool, hue: [3]ui.Color };
 
-/// What stays still: the light behind the drift, the drift, the frost.
+/// What stays still: the light behind the drift, the frost.
 fn drawFrozen(f: Frozen, p: *ui.Painter) void {
     const foot = snow_h;
     const left = corner + 2;
     const right = f.w - corner - 2;
     const span = @max(40, right - left);
-    const whiten: f32 = if (f.dark) 0.32 else 0;
     // The light behind, in three colours along the edge.
     p.save();
     p.clipRect(.{ .x = corner, .y = 0, .w = f.w - 2 * corner, .h = foot });
@@ -304,40 +311,6 @@ fn drawFrozen(f: Frozen, p: *ui.Painter) void {
         ellipse(p, x, foot - 1, rx, @min(28, snow_h - 16), hue, hue, if (f.dark) 0.15 else 0.11, if (f.dark) 0.05 else 0.04);
     }
     p.restore();
-    // The drift, near white, tinted along it.
-    const n: usize = 112;
-    var body = p.path();
-    var crest = p.path();
-    for (0..n + 1) |k| {
-        const u = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(n));
-        const x = left + u * span;
-        const y = foot - drift_h * drift(u);
-        if (k == 0) body.moveTo(x, y) else body.lineTo(x, y);
-        if (k == 0) crest.moveTo(x, y + 0.55) else crest.lineTo(x, y + 0.55);
-    }
-    body.lineTo(right, foot + 0.5);
-    body.lineTo(left, foot + 0.5);
-    body.close();
-    const a: f32 = if (f.dark) 0.88 else 0.55;
-    const tint = [3]ui.Color{ purple.mix(.white, whiten), pink.mix(.white, whiten + 0.04), blush.mix(.white, whiten + 0.1) };
-    p.fill(&body, .{ .linear = .{ .from = .{ left, 0 }, .to = .{ right, 0 }, .stops = &.{
-        .{ .offset = 0, .color = tint[0].alpha(0) },
-        .{ .offset = 0.06, .color = tint[0].alpha(a * 0.6) },
-        .{ .offset = 0.16, .color = tint[0].alpha(a) },
-        .{ .offset = 0.5, .color = tint[1].alpha(a) },
-        .{ .offset = 0.84, .color = tint[2].alpha(a) },
-        .{ .offset = 0.94, .color = tint[2].alpha(a * 0.6) },
-        .{ .offset = 1, .color = tint[2].alpha(0) },
-    } } });
-    // Lit in the dark; on white, the crest is the colour itself, deeper.
-    const lit = if (f.dark) [3]ui.Color{ purple.mix(.white, 0.58), pink.mix(.white, 0.64), blush.mix(.white, 0.68) } else [3]ui.Color{ purple, pink, pink.mix(blush, 0.5) };
-    p.stroke(&crest, .{ .linear = .{ .from = .{ left, 0 }, .to = .{ right, 0 }, .stops = &.{
-        .{ .offset = 0, .color = lit[0].alpha(0) },
-        .{ .offset = 0.14, .color = lit[0].alpha(0.86) },
-        .{ .offset = 0.5, .color = lit[1].alpha(0.9) },
-        .{ .offset = 0.86, .color = lit[2].alpha(0.86) },
-        .{ .offset = 1, .color = lit[2].alpha(0) },
-    } } }, .{ .width = 1.25, .cap = .round });
     // Frost in the card's two top corners: a light, needles, crumbs.
     var card = p.path();
     card.roundRect(1, foot + 1, f.w - 2, f.h - foot - 2, corner - 1, corner - 1);
@@ -383,13 +356,51 @@ fn drawFrozen(f: Frozen, p: *ui.Painter) void {
 
 const Falling = struct { s: *const Snow, w: f32, dark: bool };
 
-/// What moves: flashes over the drift, flakes falling, puffs flying.
+/// What moves: the drift rolling, flashes over it, flakes falling, puffs
+/// flying.
 fn drawFalling(f: Falling, p: *ui.Painter) void {
     const s = f.s;
     const foot = snow_h;
     const left = corner + 2;
     const right = f.w - corner - 2;
     const span = @max(40, right - left);
+    {
+        const whiten: f32 = if (f.dark) 0.32 else 0;
+        // The drift, near white, tinted along it.
+        const n: usize = 112;
+        var body = p.path();
+        var crest = p.path();
+        for (0..n + 1) |k| {
+            const u = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(n));
+            const x = left + u * span;
+            const y = foot - drift_h * drift(u, s.wave);
+            if (k == 0) body.moveTo(x, y) else body.lineTo(x, y);
+            if (k == 0) crest.moveTo(x, y + 0.55) else crest.lineTo(x, y + 0.55);
+        }
+        body.lineTo(right, foot + 0.5);
+        body.lineTo(left, foot + 0.5);
+        body.close();
+        const a: f32 = if (f.dark) 0.88 else 0.55;
+        const tint = [3]ui.Color{ purple.mix(.white, whiten), pink.mix(.white, whiten + 0.04), blush.mix(.white, whiten + 0.1) };
+        p.fill(&body, .{ .linear = .{ .from = .{ left, 0 }, .to = .{ right, 0 }, .stops = &.{
+            .{ .offset = 0, .color = tint[0].alpha(0) },
+            .{ .offset = 0.06, .color = tint[0].alpha(a * 0.6) },
+            .{ .offset = 0.16, .color = tint[0].alpha(a) },
+            .{ .offset = 0.5, .color = tint[1].alpha(a) },
+            .{ .offset = 0.84, .color = tint[2].alpha(a) },
+            .{ .offset = 0.94, .color = tint[2].alpha(a * 0.6) },
+            .{ .offset = 1, .color = tint[2].alpha(0) },
+        } } });
+        // Lit in the dark; on white, the crest is the colour itself, deeper.
+        const lit = if (f.dark) [3]ui.Color{ purple.mix(.white, 0.58), pink.mix(.white, 0.64), blush.mix(.white, 0.68) } else [3]ui.Color{ purple, pink, pink.mix(blush, 0.5) };
+        p.stroke(&crest, .{ .linear = .{ .from = .{ left, 0 }, .to = .{ right, 0 }, .stops = &.{
+            .{ .offset = 0, .color = lit[0].alpha(0) },
+            .{ .offset = 0.14, .color = lit[0].alpha(0.86) },
+            .{ .offset = 0.5, .color = lit[1].alpha(0.9) },
+            .{ .offset = 0.86, .color = lit[2].alpha(0.86) },
+            .{ .offset = 1, .color = lit[2].alpha(0) },
+        } } }, .{ .width = 1.25, .cap = .round });
+    }
     p.save();
     p.clipRect(.{ .x = corner, .y = 0, .w = f.w - 2 * corner, .h = foot });
     for (s.flashes[0..s.n_flashes]) |fl| {

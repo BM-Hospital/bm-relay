@@ -346,3 +346,41 @@ test "the header shows the branch's pull request, and none without one" {
     tester.frame();
     try std.testing.expect(!tester.containsText("#42"));
 }
+
+test "a pin too long for its menu is cut with an ellipsis" {
+    const gpa = std.testing.allocator;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.data.mute = true;
+    const s = state.Session.create(gpa, 1, "x");
+    defer s.destroy();
+    s.id = try gpa.dupe(u8, "sess-1");
+    a.store.putSession(.{ .id = "sess-1", .agent = "claude", .cwd = "/tmp" });
+    s.thread.apply(.{ .user_text = "sddasdasdasdsadasdsadasdasdsadsadsadasdasdasdsadasdadasdsadasdsadasd" }, 0);
+    s.thread.apply(.{ .text = "Done." }, 0);
+    s.thread.settle(1);
+    var h: TH = .{ .a = a, .s = s };
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&h, TH.view), .{ .width = 900, .height = 600, .theme = t.theme(), .dark = true });
+    defer tester.deinit();
+    for (0..3) |_| tester.frame();
+    pins.toggle(a, s, 0);
+    for (0..3) |_| tester.frame();
+    try tester.clickText("1");
+    for (0..3) |_| tester.frame();
+    const start = tester.findText("Session start").?;
+    var found = false;
+    for (tester.ctx.nodes.items) |n| switch (n.content) {
+        // The prompt itself, in the thread, starts the same and wraps: the
+        // menu's is the one cut.
+        .text => |tx| if (std.mem.startsWith(u8, tx.str, "sddas") and std.mem.endsWith(u8, tx.str, "…")) {
+            found = true;
+            // Inside the menu: no further right than its widest (360).
+            try std.testing.expect(n.rect.x + n.rect.w <= start.x - 24 + 360);
+        },
+        else => {},
+    };
+    try std.testing.expect(found);
+}

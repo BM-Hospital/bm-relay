@@ -516,7 +516,10 @@ fn pinsButton(a: *App, c: *ui.Context, s: *Session, box: ui.Div) void {
     m.separator();
     for (list) |p| {
         c.keyed(p.turn);
-        if (m.item(p.label, .{ .icon = "pin" })) pins.jump(a, s, p.turn);
+        // Cut with "…" to the menu's widest (360) less its padding, the pin
+        // and the gap: a menu item does not cut its own text.
+        const name = comp.shorten(c, p.label, .{ .size = 13 }, 300, .end);
+        if (m.item(name, .{ .icon = "pin" })) pins.jump(a, s, p.turn);
     }
 }
 
