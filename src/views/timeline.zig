@@ -319,8 +319,8 @@ fn thought(a: *App, c: *ui.Context, s: *Session, turn: usize, at: usize, body: [
     {
         const r = ui.div(c).row().grow().w(0).hFull().gap(8).itemsCenter().clip();
         defer r.end();
-        ui.text(c, "Thought", .{ .size = 13, .color = t.gray_700 });
-        if (!open) ui.text(c, tools.firstLine(body), .{ .size = 13, .color = t.gray_700 });
+        ui.text(c, "Thought", .{ .size = 12, .color = t.gray_700 });
+        if (!open) ui.text(c, tools.firstLine(body), .{ .size = 12, .color = t.gray_600 });
         chevron(c, open, t.gray_700);
     }
     row.end();
@@ -393,7 +393,7 @@ fn runCard(a: *App, c: *ui.Context, s: *Session, x: *Tool) void {
         const d = ui.div(c).column().wFull().px(12).pb(10);
         defer d.end();
         c.node(d.index).style.selectable = true;
-        ui.text(c, c.print("$ {s}", .{command}), .{ .size = 12, .mono = true, .color = t.gray_1000, .wrap = true, .leading = 1.45 });
+        ui.text(c, c.print("$ {s}", .{command}), .{ .size = 12, .mono = true, .color = t.gray_900, .wrap = true, .leading = 1.45 });
     }
     const ls = results.lines(c.alloc(), x.output);
     ui.div(c).wFull().h(1).bg(t.alpha_200).end();
@@ -411,7 +411,7 @@ fn runCard(a: *App, c: *ui.Context, s: *Session, x: *Tool) void {
     const most = 120;
     const cut = ls[ls.len -| most..];
     if (ls.len > most) ui.text(c, c.print("… {d} earlier line{s}", .{ ls.len - most, if (ls.len - most == 1) "" else "s" }), .{ .size = 12, .color = t.gray_600 });
-    for (cut) |l| ui.text(c, if (l.len > 0) l else " ", .{ .size = 12, .mono = true, .color = if (tools.failed(x)) t.red_900 else t.gray_900, .wrap = true, .leading = 1.45 });
+    for (cut) |l| ui.text(c, if (l.len > 0) l else " ", .{ .size = 12, .mono = true, .color = if (tools.failed(x)) t.red_900 else t.gray_700, .wrap = true, .leading = 1.45 });
 }
 
 /// A card's bar: what the part under it is, a note in red, and a button
@@ -501,7 +501,7 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
     const words: [2][]const u8 = if (summary) |line| .{ line, "" } else if (waiting) tools.awaiting(x) else tools.step(x);
     const bad = tools.failed(x);
     const now = tools.live(x) and !waiting;
-    const tone = if (bad) t.red_900 else if (now) t.gray_1000 else t.gray_700;
+    const tone = if (bad) t.red_900 else if (now) t.gray_900 else t.gray_700;
     const deleg = agents.isAgent(x);
     const watched = deleg and agents.watching(a, s, x);
     const row = ui.div(c).row().wFull().h(30).gap(10).rounded(6);
@@ -521,11 +521,11 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
         // As tall as the row, so the words sit level with the step's mark.
         const r = ui.div(c).row().grow().w(0).hFull().gap(8).itemsCenter();
         defer r.end();
-        ui.text(c, words[0], .{ .size = 13, .color = tone });
+        ui.text(c, words[0], .{ .size = 12, .color = tone });
         {
             const d = ui.div(c).grow().w(0).clip();
             const detail = tools.relative(if (a.workspaceOf(s)) |w| w.path else "", words[1]);
-            ui.text(c, tools.firstLine(detail), .{ .size = 12, .mono = true, .color = if (now) t.gray_1000 else t.gray_900 });
+            ui.text(c, tools.firstLine(detail), .{ .size = 12, .mono = true, .color = if (now) t.gray_900 else t.gray_600 });
             d.end();
             // Cut off here: all of it under the pointer.
             if (group == null or deleg) if (fullDetail(c, detail)) |full| tip(c, d.interaction(), full);
