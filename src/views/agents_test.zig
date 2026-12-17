@@ -79,7 +79,7 @@ test "a subagent's step opens a panel that follows its work" {
     th.applyUnder("t1", .{ .tool_call = .{ .id = "b1", .name = "Bash", .kind = "execute", .status = "completed", .input = try std.json.parseFromSliceLeaky(std.json.Value, ar, "{\"command\":\"cargo test -p session\"}", .{}), .output = "test result: ok. 12 passed" } }, 2);
     th.apply(.{ .tool_change = .{ .id = "t1", .status = "completed", .output = "Looks right: no caller of load is left." } }, 3);
     for (0..3) |_| tester.frame();
-    try std.testing.expect(tester.containsText("test result: ok. 12 passed"));
+    try std.testing.expect(tester.containsText("cargo test -p session"));
     try std.testing.expect(tester.containsText("Report"));
     try std.testing.expect(tester.containsText("Done"));
     if (shot_dir) |d| try tester.screenshot(try std.fmt.allocPrint(ar, "{s}/agent_panel.png", .{d}));
