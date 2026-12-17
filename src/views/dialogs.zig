@@ -120,6 +120,13 @@ pub fn draw(a: *App, c: *ui.Context) void {
             const freed = if (st.sized()) c.print(", {s} freed", .{@import("../app/purge.zig").size(&buf, st.plan_bytes)}) else c.print(" ({s} deletes them itself)", .{st.kind.title()});
             note(c, c.print("{s} of {s} are deleted from {s}'s history on disk{s}. Its CLI won't list them again. Sessions open in the app are kept; the files they changed are not touched.", .{ those, where, st.kind.title(), freed }));
         },
+        .delete_branch => {
+            const head = body(c);
+            defer head.end();
+            const name = if (a.branch_doomed) |doomed| doomed[1] else "this branch";
+            title(c, c.print("Delete {s} anyway?", .{name}));
+            note(c, "git says its commits are not merged into the current branch or its upstream. Deleted, only git's reflog keeps them, for a while. No files change.");
+        },
         .delete_history => {
             const head = body(c);
             defer head.end();
@@ -148,7 +155,7 @@ pub fn draw(a: *App, c: *ui.Context) void {
             .discard => k.dangerButton(c, "Discard"),
             .full_access => k.primaryButton(c, "Switch", "⏎"),
             .remove_folder => k.dangerButton(c, "Remove folder"),
-            .delete, .delete_saved, .delete_history, .purge_storage => k.dangerButton(c, "Delete"),
+            .delete, .delete_saved, .delete_history, .purge_storage, .delete_branch => k.dangerButton(c, "Delete"),
         };
         if (ok) confirm = true;
     }
@@ -171,6 +178,7 @@ fn run(a: *App, which: state.Dialog) void {
         .delete_saved => |id| sessions.purgeArchived(a, id),
         .delete_history => @import("../app/history.zig").deleteDoomed(a),
         .purge_storage => @import("../app/storage.zig").run(a),
+        .delete_branch => @import("branches.zig").deleteDoomed(a),
     }
     a.redraw();
 }

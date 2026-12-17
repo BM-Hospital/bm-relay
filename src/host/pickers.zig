@@ -7,10 +7,31 @@ pub const Skill = struct {
     name: []const u8,
     description: []const u8,
     path: []const u8,
+    /// A command file (`.claude/commands/name.md`), not a skill: only
+    /// told apart by, as the agent runs it itself.
+    command: bool = false,
 };
 
+/// Where something `/` offers comes from, as the picker labels it.
+pub const Origin = enum {
+    /// The folder's own (`<folder>/.claude/skills`, …).
+    project,
+    /// The home folder's, for every folder (`~/.claude/skills`, …).
+    global,
+    /// The agent's own: built in, or a plugin's.
+    agent,
+};
+
+/// A skill or command file's origin: in folder `workspace`, else global.
+pub fn originOf(path: []const u8, workspace: []const u8) Origin {
+    if (workspace.len == 0 or !std.mem.startsWith(u8, path, workspace)) return .global;
+    if (path.len > workspace.len and (path[workspace.len] == '/' or path[workspace.len] == '\\')) return .project;
+    return .global;
+}
+
 /// The skills in the workspace's and the home folder's `.fx`, `.agents`
-/// and `.claude` folders, the first of each name, sorted. In `a`'s memory.
+/// and `.claude` folders, the first of each name, sorted, then the
+/// command files of their `.claude/commands`. In `a`'s memory.
 pub fn skills(a: std.mem.Allocator, io: Io, workspace: []const u8, home: []const u8) []Skill {
     var found: std.ArrayList(Skill) = .empty;
     for ([_][]const u8{ workspace, home }) |base| {
@@ -38,7 +59,38 @@ pub fn skills(a: std.mem.Allocator, io: Io, workspace: []const u8, home: []const
             return std.mem.lessThan(u8, x.name, y.name);
         }
     }.lt);
+    commands(a, io, &found, workspace, home);
     return found.items;
+}
+
+/// The skills of `list` as `skills` gives it, its command files left out.
+pub fn skillsOnly(list: []const Skill) []const Skill {
+    for (list, 0..) |s, i| if (s.command) return list[0..i];
+    return list;
+}
+
+/// The command files (`name.md`) of the folder's and home's `.claude/commands`.
+fn commands(a: std.mem.Allocator, io: Io, found: *std.ArrayList(Skill), workspace: []const u8, home: []const u8) void {
+    for ([_][]const u8{ workspace, home }) |base| {
+        if (base.len == 0) continue;
+        const root = std.fs.path.join(a, &.{ base, ".claude", "commands" }) catch continue;
+        var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch continue;
+        defer dir.close(io);
+        var it = dir.iterate();
+        while (it.next(io) catch null) |e| {
+            if (e.kind != .file and e.kind != .sym_link) continue;
+            if (!std.mem.endsWith(u8, e.name, ".md")) continue;
+            const name = e.name[0 .. e.name.len - 3];
+            var dup = false;
+            for (found.items) |s| if (s.command and std.mem.eql(u8, s.name, name)) {
+                dup = true;
+            };
+            if (dup) continue;
+            const file = std.fs.path.join(a, &.{ root, e.name }) catch continue;
+            const text = std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(256 << 10)) catch "";
+            found.append(a, .{ .name = a.dupe(u8, name) catch continue, .description = description(a, text), .path = file, .command = true }) catch {};
+        }
+    }
 }
 
 /// The `description:` of a skill's front matter, folded lines joined.

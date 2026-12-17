@@ -67,3 +67,51 @@ test "files dragged onto the composer are attached, a folder is not" {
     _ = draft.attachFiles(a, paths[0..1]);
     try std.testing.expectEqual(@as(usize, 2), a.attachments.items.len);
 }
+
+/// The colored runs of the text leaf drawing `str` in the last frame.
+fn spansOf(tester: *ui.Tester, str: []const u8) ?[]const ui.Span {
+    for (tester.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, str)) return tx.spans,
+        else => {},
+    };
+    return null;
+}
+
+test "a skill and the files the draft names are marked, a name nobody knows is not" {
+    const gpa = std.testing.allocator;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    const ws = a.workspace().?;
+    var skills = [_]@import("../host/pickers.zig").Skill{.{ .name = "pure-white-infographic", .description = "", .path = "" }};
+    const files = [_][]const u8{"src/main.zig"};
+    ws.skills = &skills;
+    ws.files = &files;
+    defer {
+        ws.skills = &.{};
+        ws.files = &.{};
+    }
+
+    var h: TH = .{ .a = a };
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&h, TH.view), .{ .width = 760, .height = 400, .theme = t.theme(), .dark = true });
+    defer tester.deinit();
+    a.composer.setText("/pure-white-infographic about @src/main.zig and @nope.md\n/not-first @src/main.zig");
+    tester.frame();
+    tester.frame();
+    const spans = spansOf(&tester, "/pure-white-infographic about @src/main.zig and @nope.md").?;
+    try std.testing.expectEqual(@as(usize, 2), spans.len);
+    try std.testing.expectEqual(@as(u32, 0), spans[0].start);
+    try std.testing.expectEqual(@as(u32, 23), spans[0].end);
+    try std.testing.expectEqual(@as(u32, 30), spans[1].start);
+    try std.testing.expectEqual(@as(u32, 43), spans[1].end);
+    // A slash past the prompt's first word is text; the file there is still marked.
+    const second = spansOf(&tester, "/not-first @src/main.zig").?;
+    try std.testing.expectEqual(@as(usize, 1), second.len);
+    try std.testing.expectEqual(@as(u32, 11), second[0].start);
+    // Misspelt, plain.
+    a.composer.setText("/pure-white-infographik go");
+    tester.frame();
+    try std.testing.expectEqual(@as(usize, 0), spansOf(&tester, "/pure-white-infographik go").?.len);
+}

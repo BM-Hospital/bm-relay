@@ -179,7 +179,34 @@ pub const Item = struct {
     title: []const u8,
     detail: []const u8,
     insert: []const u8,
+    /// Where a `/` item comes from (null for a file).
+    origin: ?pickers.Origin = null,
+    /// A command file, not a skill.
+    command: bool = false,
+    /// Its file on disk, when it has one.
+    path: []const u8 = "",
 };
+
+/// What a `/` item is, as the picker labels it: "Project skill", "Global
+/// command", or the agent's name for its own.
+pub fn originLabel(a: *const App, it: Item) []const u8 {
+    const o = it.origin orelse return "";
+    return switch (o) {
+        .project => if (it.command) "Project command" else "Project skill",
+        .global => if (it.command) "Global command" else "Global skill",
+        .agent => if (a.active) |s| a.agentName(s.agent) else "Agent",
+    };
+}
+
+/// The skill on disk named `name`, else the command file.
+fn onDisk(list: []const pickers.Skill, name: []const u8) ?pickers.Skill {
+    var file: ?pickers.Skill = null;
+    for (list) |sk| if (std.mem.eql(u8, sk.name, name)) {
+        if (!sk.command) return sk;
+        file = file orelse sk;
+    };
+    return file;
+}
 
 /// What the picker lists now, in `ar`'s memory.
 pub fn items(a: *App, ar: std.mem.Allocator) []Item {
@@ -187,26 +214,36 @@ pub fn items(a: *App, ar: std.mem.Allocator) []Item {
     const ws = a.workspace() orelse return &.{};
     var out: std.ArrayList(Item) = .empty;
     if (p.kind == '/') {
+        // The agent's commands, each labelled by the skill or command file
+        // of its name on disk (it lists those too), then the skills on disk
+        // it does not list. A command file it does not list, it would not run.
+        var all: std.ArrayList(Item) = .empty;
         var names: std.ArrayList([]const u8) = .empty;
-        var details: std.ArrayList([]const u8) = .empty;
-        if (a.active) |s| for (s.thread.commands) |c| {
-            names.append(ar, c.name) catch {};
-            details.append(ar, c.description) catch {};
+        if (a.active) |s| for (s.thread.commands) |cm| {
+            var it: Item = .{ .title = cm.name, .detail = cm.description, .insert = "", .origin = .agent };
+            if (onDisk(ws.skills, cm.name)) |sk| {
+                it.origin = pickers.originOf(sk.path, ws.path);
+                it.command = sk.command;
+                it.path = sk.path;
+            }
+            all.append(ar, it) catch {};
+            names.append(ar, cm.name) catch {};
         };
         for (ws.skills) |sk| {
+            if (sk.command) continue;
             var dup = false;
             for (names.items) |n| if (std.mem.eql(u8, n, sk.name)) {
                 dup = true;
             };
             if (dup) continue;
+            all.append(ar, .{ .title = sk.name, .detail = sk.description, .insert = "", .origin = pickers.originOf(sk.path, ws.path), .path = sk.path }) catch {};
             names.append(ar, sk.name) catch {};
-            details.append(ar, sk.description) catch {};
         }
-        for (pickers.rank(ar, names.items, p.query, 6)) |i| out.append(ar, .{
-            .title = names.items[i],
-            .detail = details.items[i],
-            .insert = std.fmt.allocPrint(ar, "/{s} ", .{names.items[i]}) catch continue,
-        }) catch {};
+        for (pickers.rank(ar, names.items, p.query, 6)) |i| {
+            var it = all.items[i];
+            it.insert = std.fmt.allocPrint(ar, "/{s} ", .{it.title}) catch continue;
+            out.append(ar, it) catch {};
+        }
     } else {
         for (pickers.rank(ar, ws.files, p.query, 8)) |i| {
             const f = ws.files[i];
@@ -285,4 +322,56 @@ pub fn mention(a: *App) void {
     const next = std.fmt.allocPrint(a.gpa, "{s}{s}@", .{ t, sep }) catch return;
     defer a.gpa.free(next);
     setText(a, next);
+}
+
+test "the / picker says where each item comes from" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const ct = @import("../views/changes_test.zig");
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "proj/.claude/skills/demo", "proj/.claude/commands", "home/.agents/skills/pdf" }) |d| try tmp.dir.createDirPath(io, d);
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/.claude/skills/demo/SKILL.md", .data = "---\ndescription: A demo\n---\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/.claude/commands/ship.md", .data = "---\ndescription: Ship it\n---\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/.claude/commands/unlisted.md", .data = "x" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/.agents/skills/pdf/SKILL.md", .data = "---\ndescription: PDFs\n---\n" });
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const base = try tmp.dir.realPathFileAlloc(io, ".", ar);
+    const proj = try std.fs.path.join(ar, &.{ base, "proj" });
+    const home = try std.fs.path.join(ar, &.{ base, "home" });
+    const ws = a.workspace().?;
+    const old_path = ws.path;
+    ws.path = proj;
+    defer ws.path = old_path;
+    ws.skills = pickers.skills(ar, io, proj, home);
+    defer ws.skills = &.{};
+    try std.testing.expectEqual(@as(usize, 2), pickers.skillsOnly(ws.skills).len);
+    // The agent lists a command of its own, and the command file.
+    const s = state.Session.create(gpa, 1, "claude");
+    defer s.destroy();
+    var cmds = [_]@import("../acp/proto.zig").Command{
+        .{ .name = "init", .description = "", .hint = "" },
+        .{ .name = "ship", .description = "Ship it", .hint = "" },
+    };
+    s.thread.commands = &cmds;
+    defer s.thread.commands = &.{};
+    a.active = s;
+    defer a.active = null;
+    a.picker = .{ .kind = '/', .query = "" };
+    const got = items(a, ar);
+    var labels: std.StringHashMapUnmanaged([]const u8) = .empty;
+    for (got) |it| try labels.put(ar, it.title, originLabel(a, it));
+    try std.testing.expectEqual(@as(usize, 4), got.len);
+    try std.testing.expectEqualStrings("Project skill", labels.get("demo").?);
+    try std.testing.expectEqualStrings("Global skill", labels.get("pdf").?);
+    try std.testing.expectEqualStrings("Project command", labels.get("ship").?);
+    try std.testing.expectEqualStrings(a.agentName("claude"), labels.get("init").?);
+    // A command file the agent does not list is not offered.
+    try std.testing.expect(labels.get("unlisted") == null);
 }

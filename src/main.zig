@@ -70,6 +70,8 @@ pub fn main(init: std.process.Init) !void {
         .app = app,
         .store = .init(gpa, init.io, store_path),
         .composer = .init(gpa, ""),
+        // An agent started ahead of the next session (`agent.park`).
+        .spares = true,
     };
     defer a.deinit();
     a.store.load();
@@ -168,6 +170,7 @@ test {
     _ = @import("app/history.zig");
     _ = @import("app/purge.zig");
     _ = @import("views/perf_test.zig");
+    _ = @import("views/stream_bench_test.zig");
     _ = @import("app/storage.zig");
     _ = @import("design/components.zig");
     _ = @import("views/changes.zig");
@@ -184,4 +187,5 @@ test {
     _ = @import("views/viewer.zig");
     _ = @import("views/viewer_test.zig");
     _ = @import("views/branches.zig");
+    _ = @import("views/branches_test.zig");
 }

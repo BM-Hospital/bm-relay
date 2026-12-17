@@ -1,6 +1,7 @@
 //! A diff as a block of numbered lines, added in green and removed in red,
 //! as the changes panel and the approval card show it. Lines do not wrap:
-//! they are cut at the block's edge.
+//! a block wider than its room scrolls sideways (its bar, or Shift and the
+//! wheel; the wheel alone scrolls what is around it).
 const std = @import("std");
 const ui = @import("myzig").ui;
 const git = @import("../host/git.zig");
@@ -8,38 +9,82 @@ const t = @import("../design/tokens.zig");
 
 const added_ground: ui.Color = .{ .r = @as(f32, 0x45) / 255.0, .g = @as(f32, 0xa5) / 255.0, .b = @as(f32, 0x57) / 255.0, .a = @as(f32, 0x1f) / 255.0 };
 const removed_ground: ui.Color = .{ .r = @as(f32, 0xe5) / 255.0, .g = @as(f32, 0x48) / 255.0, .b = @as(f32, 0x4d) / 255.0, .a = @as(f32, 0x1a) / 255.0 };
+const code: ui.TextStyle = .{ .size = 12, .mono = true };
+/// A line's number column and the room after its text.
+const number_w = 40;
+const end_pad = 12;
 
-/// Draws at most `max` lines of `lines` (all of them when null).
+/// Draws at most `max` lines of `lines` (all of them when null): the
+/// numbers stay where they are as the text scrolls sideways.
 pub fn block(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) void {
-    const shown = @min(lines.len, max orelse lines.len);
-    const col = ui.div(c).column().wFull().py(6).bg(t.background_200);
+    const shown = lines[0..@min(lines.len, max orelse lines.len)];
+    const box = ui.div(c).row().wFull().bg(t.background_200);
+    defer box.end();
+    {
+        const nums = ui.div(c).column().w(number_w).py(6);
+        defer nums.end();
+        for (shown) |l| number(c, l);
+    }
+    const view = c.open(.{ .direction = .row, .grow = 1, .width = .{ .px = 0 }, .scroll = true, .wheel_with_shift = true }, null);
+    defer c.end();
+    // As wide as its longest line, and at least as its room (last frame's),
+    // so a line's green or red runs the whole width.
+    const room = if (c.rects.get(c.node(view).id)) |r| r.w else 0;
+    const wide = width(c, shown);
+    const col = ui.div(c).column().w(@max(room, wide)).pt(6).pb(if (room > 0 and wide > room + 0.5) 14 else 6);
     defer col.end();
-    for (lines[0..shown]) |l| line(c, l);
+    for (shown) |l| text(c, l);
 }
 
-fn line(c: *ui.Context, l: git.DiffLine) void {
-    if (l.kind == .hunk) {
-        const row = ui.div(c).row().wFull().h(26).px(14).itemsCenter().clip();
-        defer row.end();
-        ui.text(c, l.text, .{ .size = 12, .mono = true, .color = t.gray_700 });
-        return;
+/// How wide the text of the block's longest line is drawn, the room after it included.
+pub fn width(c: *ui.Context, lines: []const git.DiffLine) f32 {
+    // A mono font: the line of the most characters is the widest (measured,
+    // so a wide character counts), but at least as many as a digit.
+    var most: usize = 0;
+    var longest: []const u8 = "";
+    for (lines) |l| {
+        const n = (std.unicode.utf8CountCodepoints(l.text) catch l.text.len) + std.mem.count(u8, l.text, "\t") * 3;
+        if (n > most) {
+            most = n;
+            longest = l.text;
+        }
     }
-    const ground: ?ui.Color, const tone: ui.Color, const number: ?usize = switch (l.kind) {
-        .added => .{ added_ground, t.green_900, l.new },
-        .removed => .{ removed_ground, t.red_900, l.old },
-        else => .{ null, t.gray_600, l.new },
+    if (most == 0) return 0;
+    const measured = c.text.width(untab(c.alloc(), longest), code);
+    const by_count = @as(f32, @floatFromInt(most)) * c.text.width("0", code);
+    return @max(measured, by_count) + end_pad;
+}
+
+const Look = struct { ground: ?ui.Color, tone: ui.Color, number: ?usize, h: f32 };
+
+fn look(l: git.DiffLine) Look {
+    return switch (l.kind) {
+        .hunk => .{ .ground = null, .tone = t.gray_700, .number = null, .h = 26 },
+        .added => .{ .ground = added_ground, .tone = t.green_900, .number = l.new, .h = 22 },
+        .removed => .{ .ground = removed_ground, .tone = t.red_900, .number = l.old, .h = 22 },
+        else => .{ .ground = null, .tone = t.gray_600, .number = l.new, .h = 22 },
     };
-    const row = ui.div(c).row().wFull().h(22).itemsCenter();
-    if (ground) |g| _ = row.bg(g);
+}
+
+fn number(c: *ui.Context, l: git.DiffLine) void {
+    const k = look(l);
+    const cell = ui.div(c).row().wFull().h(k.h).pr(12).itemsCenter().justifyEnd();
+    if (k.ground) |g| _ = cell.bg(g);
+    defer cell.end();
+    if (k.number) |n| ui.text(c, c.print("{d}", .{n}), .{ .size = 12, .mono = true, .color = k.tone });
+}
+
+fn text(c: *ui.Context, l: git.DiffLine) void {
+    const k = look(l);
+    const row = ui.div(c).row().wFull().h(k.h).pr(end_pad).itemsCenter();
+    if (k.ground) |g| _ = row.bg(g);
     defer row.end();
-    {
-        const num = ui.div(c).row().w(40).pr(12).justifyEnd();
-        defer num.end();
-        if (number) |n| ui.text(c, c.print("{d}", .{n}), .{ .size = 12, .mono = true, .color = tone });
-    }
-    const body = ui.div(c).row().wFull().pr(12).clip();
-    defer body.end();
-    ui.text(c, if (l.text.len > 0) untab(c.alloc(), l.text) else " ", .{ .size = 12, .mono = true, .color = if (l.kind == .context) t.gray_900 else t.gray_1000 });
+    const color = switch (l.kind) {
+        .hunk => t.gray_700,
+        .context => t.gray_900,
+        else => t.gray_1000,
+    };
+    ui.text(c, if (l.text.len > 0) untab(c.alloc(), l.text) else " ", .{ .size = 12, .mono = true, .color = color });
 }
 
 /// Tabs as four spaces, as the block draws them.

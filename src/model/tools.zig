@@ -85,6 +85,45 @@ pub fn awaiting(t: *const Tool) [2][]const u8 {
     return .{ "Waiting", s[1] };
 }
 
+/// A call that only looks: it reads, searches or fetches, and changes
+/// nothing. Such calls in a row fold into one sentence (`sentence`).
+pub fn looks(t: *const Tool) bool {
+    if (delegated(t) != null or isQuestion(t)) return false;
+    return eq(u8, t.kind, "read") or eq(u8, t.kind, "search") or eq(u8, t.kind, "fetch");
+}
+
+/// What `calls` did, in a sentence, as Claude Code's own log folds them:
+/// "Read 3 files, searched for 2 patterns, ran a command · 1 failed".
+/// A file read twice counts once. Empty when they did nothing it counts
+/// (plans, thoughts).
+pub fn sentence(a: std.mem.Allocator, calls: []const *const Tool) []const u8 {
+    const Kind = enum { read, search, fetch, edit, run, delete, agent, other };
+    const words = [_][2][]const u8{ .{ "read", "file" }, .{ "searched for", "pattern" }, .{ "fetched", "page" }, .{ "edited", "file" }, .{ "ran", "command" }, .{ "deleted", "file" }, .{ "ran", "agent" }, .{ "used", "other tool" } };
+    var counts: [words.len]usize = @splat(0);
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(a);
+    var failures: usize = 0;
+    for (calls) |t| {
+        if (failed(t)) failures += 1;
+        const k: Kind = if (delegated(t) != null or eq(u8, t.name, "subagent_session")) .agent else if (eq(u8, t.kind, "read")) .read else if (eq(u8, t.kind, "search")) .search else if (eq(u8, t.kind, "fetch")) .fetch else if (eq(u8, t.kind, "edit") or eq(u8, t.kind, "move")) .edit else if (eq(u8, t.kind, "execute")) .run else if (eq(u8, t.kind, "delete")) .delete else if (eq(u8, t.kind, "think")) continue else .other;
+        // A file read or edited again is the same file.
+        if (k == .read or k == .edit) if (summarize(t)[1].len > 0) {
+            const key = std.fmt.allocPrint(a, "{d}{s}", .{ @intFromEnum(k), summarize(t)[1] }) catch "";
+            const gop = seen.getOrPut(a, key) catch continue;
+            if (gop.found_existing) continue;
+        };
+        counts[@intFromEnum(k)] += 1;
+    }
+    var out: std.ArrayList(u8) = .empty;
+    for (words, counts) |w, n| if (n > 0) {
+        if (out.items.len > 0) out.appendSlice(a, ", ") catch {};
+        out.print(a, "{s} {d} {s}{s}", .{ w[0], n, w[1], if (n == 1) "" else "s" }) catch {};
+    };
+    if (failures > 0 and out.items.len > 0) out.print(a, " · {d} failed", .{failures}) catch {};
+    if (out.items.len > 0) out.items[0] = std.ascii.toUpper(out.items[0]);
+    return out.items;
+}
+
 pub fn firstLine(s: []const u8) []const u8 {
     const i = std.mem.indexOfScalar(u8, s, '\n') orelse return s;
     return s[0..i];
@@ -300,4 +339,30 @@ test "a turn counts only what it moved" {
     const after = [_]git.Change{ .{ .path = "main.py", .code = 'M', .staged = false, .added = 7, .removed = 2 }, .{ .path = "other.py", .code = 'M', .staged = false, .added = 9, .removed = 9 } };
     const d = delta(th.arena.allocator(), th.turns.items, "/ws", &before, &after);
     try testing.expectEqual([2]usize{ 1, 2 }, d);
+}
+
+test "calls in a sentence: each kind counted, a file once" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const input = struct {
+        fn of(ar: std.mem.Allocator, key: []const u8, v: []const u8) json.Value {
+            var o: std.json.ObjectMap = .empty;
+            o.put(ar, key, .{ .string = v }) catch {};
+            return .{ .object = o };
+        }
+    }.of;
+    const calls = [_]Tool{
+        .{ .id = "1", .name = "", .title = "", .kind = "read", .status = "completed", .input = input(a, "file_path", "a.zig") },
+        .{ .id = "2", .name = "", .title = "", .kind = "read", .status = "completed", .input = input(a, "file_path", "b.zig") },
+        .{ .id = "3", .name = "", .title = "", .kind = "read", .status = "completed", .input = input(a, "file_path", "a.zig") },
+        .{ .id = "4", .name = "", .title = "", .kind = "search", .status = "completed", .input = input(a, "pattern", "fn main") },
+        .{ .id = "5", .name = "", .title = "", .kind = "execute", .status = "failed", .input = input(a, "command", "zig build") },
+        .{ .id = "6", .name = "", .title = "", .kind = "think", .status = "completed", .input = null },
+    };
+    var ptrs: [calls.len]*const Tool = undefined;
+    for (&calls, &ptrs) |*c, *p| p.* = c;
+    try std.testing.expectEqualStrings("Read 2 files, searched for 1 pattern, ran 1 command · 1 failed", sentence(a, &ptrs));
+    try std.testing.expect(looks(&calls[0]) and looks(&calls[3]) and !looks(&calls[4]));
+    try std.testing.expectEqualStrings("", sentence(a, ptrs[5..]));
 }

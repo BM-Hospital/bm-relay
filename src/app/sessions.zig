@@ -238,7 +238,7 @@ pub fn newSessionIn(a: *App, w: *Workspace) void {
 fn show(a: *App, s: *Session) void {
     a.active = s;
     if (a.workspaceOf(s)) |w| a.folder = a.workspaceIndex(w);
-    a.to_end = true;
+    a.to_end = s.key;
 }
 
 pub fn select(a: *App, s: *Session) void {
@@ -247,7 +247,7 @@ pub fn select(a: *App, s: *Session) void {
     while (i < a.recent.items.len) {
         if (a.recent.items[i] == s.key) _ = a.recent.orderedRemove(i) else i += 1;
     }
-    if (a.recent.items.len > state.warm) a.recent.shrinkRetainingCapacity(state.warm);
+    if (a.recent.items.len > state.kept) a.recent.shrinkRetainingCapacity(state.kept);
     agent.restIdle(a, .{ a.active, s });
     show(a, s);
     a.page = .session;

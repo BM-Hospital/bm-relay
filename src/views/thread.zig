@@ -33,15 +33,15 @@ pub fn draw(a: *App, c: *ui.Context, s: *Session) void {
     const box = ui.div(c).column().wFull().grow().h(0);
     defer box.end();
     // Scrolled from here (a prompt sent): to the end, following it again.
-    if (a.to_end) {
+    if (a.to_end == s.key) {
         const id = c.peekId(null);
         c.scroll_follow.put(c.gpa, id, true) catch {};
         _ = c.scroll_seen.remove(id);
-        a.to_end = false;
+        a.to_end = null;
     }
     const list_id = c.peekId(null);
     turnList(a, c, s, &s.rows, false, 40);
-    toEndButton(a, c, box, list_id);
+    toEndButton(a, c, s, box, list_id);
     selectionMenu(a, c, box);
 }
 
@@ -63,18 +63,23 @@ fn selectionMenu(a: *App, c: *ui.Context, box: ui.Div) void {
 }
 
 /// Scrolled up from the end, past a screen: a round arrow at the bottom
-/// takes the reader back to the newest message, and to following it.
-fn toEndButton(a: *App, c: *ui.Context, box: ui.Div, list_id: u64) void {
+/// takes the reader back to the newest message, and to following it. In
+/// the accent; amber while the agent waits on a question down there.
+fn toEndButton(a: *App, c: *ui.Context, s: *Session, box: ui.Div, list_id: u64) void {
     const rect = c.rects.get(c.node(box.index).id) orelse return;
     const offset = c.scroll.get(list_id) orelse return;
     const limit = c.scroll_limit.get(list_id) orelse return;
     if (limit - offset < @max(240, rect.h * 0.6)) return;
-    const b = ui.div(c).absolute().offset(rect.w / 2 - 18, rect.h - 52).w(36).h(36).center().rounded(18).bg(t.gray_100).border(t.alpha_400).shadow(t.shadow_pop).hover(t.gray_200).control();
-    comp.icon(c, "arrow-down", .{ .size = 16, .color = t.gray_1000 });
+    const asks = s.permission != null;
+    const ground = if (asks) t.amber_700 else t.blue_700;
+    const b = ui.div(c).absolute().offset(rect.w / 2 - 18, rect.h - 52).w(36).h(36).center().rounded(18).bg(ground).shadow(t.shadow_pop).control();
+    const hot = b.interaction().hovered;
+    if (hot) _ = b.bg(ground.mix(.hex(0xffffff), 0.12));
+    comp.icon(c, "arrow-down", .{ .size = 16, .color = if (asks) .hex(0x1a1100) else .hex(0xffffff) });
     b.end();
-    if (b.interaction().hovered) c.cursor = .hand;
+    if (hot) c.cursor = .hand;
     if (comp.press(b)) {
-        a.to_end = true;
+        a.to_end = s.key;
         a.redraw();
     }
 }
@@ -121,7 +126,7 @@ fn turnList(a: *App, c: *ui.Context, s: *Session, rows_state: *ui.MeasuredListSt
 /// Whether a turn is done, its work log folded and its prompt not edited:
 /// it stays as it is, and its boxes are kept (`ui.memo`).
 fn settled(a: *const App, s: *const Session, index: usize, turn: *const Turn) bool {
-    if (turn.running() or s.expanded.contains(index)) return false;
+    if (turn.running() or s.expanded.contains(index) or turns.stepOpen(s, index, prompt_open)) return false;
     return if (a.prompt_edit) |e| e.session != s.key or e.turn != index else true;
 }
 
@@ -212,7 +217,7 @@ fn drawTurn(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, fil
             const p = ui.div(c).column().wFull().itemsEnd().gap(4);
             defer p.end();
             const hot = p.hovered();
-            if (turn.prompt.items.len > 0) bubble(c, turn.prompt.items);
+            if (turn.prompt.items.len > 0) longPrompt(a, c, s, index, turn.prompt.items);
             if (turn.images.items.len > 0) thumbnails(a, c, turn);
             if (turn.files.items.len > 0) fileChips(c, turn);
             promptActions(a, c, s, index, turn, hot and a.active == s);
@@ -288,6 +293,40 @@ fn editBox(a: *App, c: *ui.Context, s: *Session) void {
     if (comp.primaryButton(c, "Send", "⏎")) turns.sendEdit(a, s);
 }
 
+/// The step key under which a turn keeps its long prompt open.
+const prompt_open = std.math.maxInt(u32);
+/// A prompt longer than this shows its start, and a button for the rest:
+/// a pasted file is otherwise a bubble many screens tall.
+const prompt_lines = 12;
+const prompt_bytes = 1600;
+
+/// Where `text` is cut to show its start: after `prompt_lines` lines or
+/// about `prompt_bytes` bytes (at a character's start); null when it is
+/// short enough to show whole.
+pub fn promptCut(text: []const u8) ?usize {
+    var lines: usize = 0;
+    for (text, 0..) |ch, i| {
+        if (ch == '\n') {
+            lines += 1;
+            if (lines == prompt_lines and i + 1 < text.len) return i;
+        }
+        if (i >= prompt_bytes and (ch & 0xc0) != 0x80) return i;
+    }
+    return null;
+}
+
+fn longPrompt(a: *App, c: *ui.Context, s: *Session, index: usize, prompt: []const u8) void {
+    const cut = promptCut(prompt) orelse return bubble(c, prompt);
+    const open = turns.stepOpen(s, index, prompt_open);
+    bubble(c, if (open) prompt else c.print("{s}…", .{std.mem.trimEnd(u8, prompt[0..cut], " \r\n\t")}));
+    const lines = std.mem.count(u8, prompt, "\n") + 1;
+    const label = if (open) "Show less" else c.print("Show all {d} lines", .{lines});
+    if (comp.textButton(c, label)) {
+        turns.toggleStep(a, s, index, prompt_open);
+        a.redraw();
+    }
+}
+
 fn bubble(c: *ui.Context, prompt: []const u8) void {
     const b = ui.div(c).maxW(520).px(16).py(10).rounded(18).bg(t.gray_200);
     c.node(b.index).style.selectable = true;
@@ -315,20 +354,25 @@ fn thumbnails(a: *App, c: *ui.Context, turn: *Turn) void {
 }
 
 /// The files the prompt linked, under its words; a click opens one.
+/// The widest a file under a prompt is drawn.
+const chip_w: f32 = 360;
+
 fn fileChips(c: *ui.Context, turn: *Turn) void {
     const col = ui.div(c).column().itemsEnd().gap(6);
     defer col.end();
     for (turn.files.items, 0..) |f, i| {
         c.keyed(i);
-        const chip = ui.div(c).row().maxW(360).h(34).px(10).gap(8).itemsCenter().rounded(9).bg(t.alpha_100).border(t.alpha_300).hover(t.alpha_200).control();
+        // As wide as its name, up to a limit: a longer name is cut in its
+        // middle, the extension kept, and shows whole on hover.
+        const style: ui.TextStyle = .{ .size = 13 };
+        const natural = c.text.width(f.name, style) + 13 + 8 + 20 + 6;
+        const chip = ui.div(c).row().w(@min(chip_w, natural)).h(34).px(10).gap(8).itemsCenter().rounded(9).bg(t.alpha_100).border(t.alpha_300).hover(t.alpha_200).control();
         comp.icon(c, "paperclip", .{ .size = 13, .color = t.blue_900 });
-        {
-            const n = ui.div(c).clip();
-            defer n.end();
-            ui.text(c, f.name, .{ .size = 13 });
-        }
+        comp.fitted(c, f.name, style, .middle);
         chip.end();
-        if (chip.interaction().hovered) c.cursor = .hand;
+        const it = chip.interaction();
+        if (it.hovered) c.cursor = .hand;
+        if (natural > chip_w) ui.tooltip(c, it, f.name);
         if (comp.press(chip)) {
             const shell = @import("myzig").shell;
             _ = if (std.mem.startsWith(u8, f.path, "file:")) shell.openUrl(f.path) else shell.openPath(f.path);
@@ -339,6 +383,15 @@ fn fileChips(c: *ui.Context, turn: *Turn) void {
 fn actionCount(c: *ui.Context, turn: *const Turn) []const u8 {
     const n = turn.toolCount();
     return c.print("{d} action{s}", .{ n, if (n == 1) "" else "s" });
+}
+
+/// What a done turn's calls did, in a sentence ("Read 3 files, edited 2
+/// files, ran 4 commands"); its count of actions when that says nothing.
+fn didWhat(c: *ui.Context, turn: *const Turn) []const u8 {
+    var calls: std.ArrayList(*const transcript.Tool) = .empty;
+    for (turn.items.items) |it| if (it == .tool) calls.append(c.alloc(), it.tool) catch {};
+    const line = tools.sentence(c.alloc(), calls.items);
+    return if (line.len > 0) line else actionCount(c, turn);
 }
 
 fn timed(a: *App, turn: *const Turn) bool {
@@ -386,9 +439,14 @@ fn worked(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn) void 
         const head = ui.div(c).row().h(24).gap(6).itemsCenter().control();
         var buf: [32]u8 = undefined;
         const is_timed = timed(a, turn);
-        ui.text(c, if (is_timed) c.print("Worked for {s}", .{transcript.duration(&buf, turn.elapsed(a.now()))}) else c.print("Worked · {s}", .{actionCount(c, turn)}), .{ .size = 13, .color = tone });
+        ui.text(c, if (is_timed) c.print("Worked for {s}", .{transcript.duration(&buf, turn.elapsed(a.now()))}) else "Worked", .{ .size = 13, .color = tone });
+        // What it did, cut short where the column ends.
+        {
+            const d = ui.div(c).maxW(560).clip();
+            defer d.end();
+            ui.text(c, c.print("· {s}", .{didWhat(c, turn)}), .{ .size = 13, .color = t.gray_700 });
+        }
         timeline.chevron(c, open, tone);
-        if (open and is_timed) ui.text(c, c.print("· {s}", .{actionCount(c, turn)}), .{ .size = 13, .color = t.gray_700 });
         head.end();
         if (comp.press(head)) turns.toggleTurn(a, index);
     }
@@ -454,4 +512,19 @@ pub fn beside(a: *App, c: *ui.Context, s: *Session) void {
     const it = scroll.interaction();
     if (it.hovered) c.cursor = .hand;
     if (it.clicked) sessions.swapBeside(a);
+}
+
+test "a long prompt shows its start" {
+    try std.testing.expect(promptCut("short\nprompt") == null);
+    var buf: [400]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    for (0..20) |i| try w.print("line {d}\n", .{i});
+    const text = w.buffered();
+    const cut = promptCut(text).?;
+    try std.testing.expectEqual(@as(usize, prompt_lines - 1), std.mem.count(u8, text[0..cut], "\n"));
+    var wbuf: [2000]u8 = undefined;
+    for (0..1000) |i| @memcpy(wbuf[i * 2 ..][0..2], "é");
+    const wide: []const u8 = &wbuf;
+    const at = promptCut(wide).?;
+    try std.testing.expect(at >= prompt_bytes and std.unicode.utf8ValidateSlice(wide[0..at]));
 }

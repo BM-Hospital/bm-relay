@@ -92,6 +92,13 @@ pub const App = struct {
     prompt_edit: ?state.PromptEdit = null,
     /// The folder's local branches, while a branch menu is open.
     branch_list: ?[][]const u8 = null,
+    /// The remotes' branches none of those has ("origin/fix"), as it.
+    branch_remote: ?[][]const u8 = null,
+    /// The folder whose remotes are being fetched (the menu's ↻).
+    branch_fetching: ?[]u8 = null,
+    /// A branch git would not delete for its unmerged commits, asked about
+    /// (`Dialog.delete_branch`): its folder and name.
+    branch_doomed: ?[2][]u8 = null,
     /// Pictures answers showed, read from files (`pictures.zig`).
     pictures: @import("pictures.zig").Cache = .empty,
     /// Home's History tab: the folder's sessions as its agent lists them.
@@ -109,8 +116,15 @@ pub const App = struct {
     /// The sidebar's edge being dragged: saved as it is let go.
     sidebar_dragged: bool = false,
     first_prompt: ?[]u8 = null,
-    /// Scroll the transcript to its end on the next frame.
-    to_end: bool = false,
+    /// An agent started ahead of the session that will take it
+    /// (`agent.park`); kept only where `spares` is on, as the app runs.
+    spare: ?*@import("agent.zig").Spare = null,
+    spares: bool = false,
+    /// The session whose transcript goes to its end, and follows it again,
+    /// as it is next drawn: the reader opened it or sent a prompt. Nothing
+    /// the agent does on its own (a call, a question, a queued prompt
+    /// going out) moves a reader who scrolled up.
+    to_end: ?u64 = null,
     /// Scratch for `print`: messages copied by whoever keeps them.
     print_bufs: [8][1024]u8 = undefined,
     print_at: usize = 0,
@@ -228,6 +242,9 @@ pub const App = struct {
     pub fn deinit(a: *App) void {
         if (a.prompt_edit) |*e| e.text.deinit();
         if (a.branch_list) |l| @import("../host/git.zig").freeList(a.gpa, l);
+        if (a.branch_remote) |l| @import("../host/git.zig").freeList(a.gpa, l);
+        if (a.branch_fetching) |p| a.gpa.free(p);
+        if (a.branch_doomed) |d| for (d) |x| a.gpa.free(x);
         a.viewer.deinit(a.gpa);
         @import("pictures.zig").deinit(a.gpa, &a.pictures);
         a.history.deinit();

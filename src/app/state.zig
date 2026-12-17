@@ -15,6 +15,10 @@ pub const Status = enum { waiting, running, stopped, idle };
 
 /// How many recent sessions keep their agent running.
 pub const warm = 6;
+/// How many recent sessions keep their turns once their agent is put
+/// down: opened again, they show at once and resume. Those seen before
+/// let their turns go, which their agent replays when they are opened.
+pub const kept = 16;
 pub const max_images = 8;
 /// Files (not images) a prompt carries: links the agent reads.
 pub const max_files = 20;
@@ -99,6 +103,9 @@ pub const Session = struct {
     loaded: bool = true,
     /// Its agent is starting or replaying it.
     opening: bool = false,
+    /// Its agent was put down while its turns stayed here (`restIdle`):
+    /// opened again, it resumes them rather than replaying them all.
+    rested: bool = false,
     thread: transcript.Thread,
     /// The turns the agent replays as a session it already showed loads
     /// again: the old ones stay on screen until the new ones are all in.
@@ -277,6 +284,12 @@ pub const Session = struct {
     pub fn live(s: *const Session) bool {
         return s.conn != null and !s.opening;
     }
+
+    /// A new session whose agent is still starting: a prompt sent now
+    /// waits in the queue, and goes once it is up.
+    pub fn starting(s: *const Session) bool {
+        return s.conn != null and s.opening and s.id == null;
+    }
 };
 
 pub const Workspace = struct {
@@ -365,6 +378,8 @@ pub const Dialog = union(enum) {
     delete_history,
     /// Freeing Storage: what, `storage.State.plan_*` says.
     purge_storage,
+    /// Deleting a branch with commits merged nowhere: which, `App.branch_doomed` says.
+    delete_branch,
 };
 
 test "a session loading again shows its turns until the replay is in" {

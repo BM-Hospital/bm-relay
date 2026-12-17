@@ -105,6 +105,61 @@ pub fn branches(gpa: std.mem.Allocator, io: Io, cwd: []const u8) [][]const u8 {
     return list.toOwnedSlice(gpa) catch &.{};
 }
 
+/// The remotes' branches no local branch has the name of ("origin/fix"),
+/// the one last committed to first: others' work, fetched. Free with `freeList`.
+pub fn remoteBranches(gpa: std.mem.Allocator, io: Io, cwd: []const u8, local: []const []const u8) [][]const u8 {
+    const out = switch (run(gpa, io, cwd, &.{ "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/remotes" })) {
+        .ok => |s| s,
+        .err => |e| {
+            gpa.free(e);
+            return &.{};
+        },
+    };
+    defer gpa.free(out);
+    return remoteOnly(gpa, out, local);
+}
+
+fn remoteOnly(gpa: std.mem.Allocator, out: []const u8, local: []const []const u8) [][]const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.tokenizeAny(u8, out, "\r\n");
+    next: while (it.next()) |ref| {
+        // "origin/HEAD" shows as "origin": no branch.
+        const slash = std.mem.indexOfScalar(u8, ref, '/') orelse continue;
+        const name = ref[slash + 1 ..];
+        if (name.len == 0 or std.mem.eql(u8, name, "HEAD")) continue;
+        for (local) |l| if (std.mem.eql(u8, l, name)) continue :next;
+        list.append(gpa, gpa.dupe(u8, ref) catch continue) catch {};
+    }
+    return list.toOwnedSlice(gpa) catch &.{};
+}
+
+/// The branch a remote's ("origin/fix") is fetched from: its name after the remote's.
+pub fn remoteName(ref: []const u8) []const u8 {
+    const slash = std.mem.indexOfScalar(u8, ref, '/') orelse return ref;
+    return ref[slash + 1 ..];
+}
+
+/// Fetches every remote's branches, dropping those deleted there.
+pub fn fetch(gpa: std.mem.Allocator, io: Io, cwd: []const u8) Out {
+    return run(gpa, io, cwd, &.{ "fetch", "--all", "--prune" });
+}
+
+/// Deletes local branch `name`. Unforced, git refuses one whose commits
+/// are merged nowhere (`unmerged` tells its words).
+pub fn deleteBranch(gpa: std.mem.Allocator, io: Io, cwd: []const u8, name: []const u8, force: bool) Out {
+    return run(gpa, io, cwd, &.{ "branch", if (force) "-D" else "-d", name });
+}
+
+/// Whether git refused to delete a branch for its unmerged commits.
+pub fn unmerged(err: []const u8) bool {
+    return std.mem.indexOf(u8, err, "not fully merged") != null;
+}
+
+/// A local branch tracking remote branch `ref` ("origin/fix"), and the work tree on it.
+pub fn track(gpa: std.mem.Allocator, io: Io, cwd: []const u8, ref: []const u8) Out {
+    return run(gpa, io, cwd, &.{ "switch", "--track", ref });
+}
+
 /// Puts the work tree on branch `name`. git refuses when changes would be
 /// lost (its words are the error); changes it can carry over come along.
 pub fn switchTo(gpa: std.mem.Allocator, io: Io, cwd: []const u8, name: []const u8) Out {
@@ -527,4 +582,14 @@ test "unified diffs number their lines" {
     try testing.expectEqual(Line.removed, l[2].kind);
     try testing.expectEqual(@as(?usize, 4), l[3].new);
     try testing.expectEqual(@as(?usize, 5), l[4].old);
+}
+
+test "remote branches: those no local branch has, without HEAD" {
+    const gpa = std.testing.allocator;
+    const out = "origin/HEAD\norigin\norigin/main\norigin/feat/vitals\nupstream/fix/sign\n";
+    const list = remoteOnly(gpa, out, &.{"main"});
+    defer freeList(gpa, list);
+    try std.testing.expectEqual(@as(usize, 2), list.len);
+    try std.testing.expectEqualStrings("origin/feat/vitals", list[0]);
+    try std.testing.expectEqualStrings("fix/sign", remoteName(list[1]));
 }

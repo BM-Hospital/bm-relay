@@ -31,6 +31,9 @@ const Op = struct {
     a: *App,
     key: u64,
     open: Open = .new,
+    /// Opening a session whose turns are still here: `session/resume`,
+    /// which replays nothing, then `session/load` if that fails.
+    keep_turns: bool = false,
     /// The option being set, for `optionSet`.
     option: [64]u8 = undefined,
     option_len: usize = 0,
@@ -70,32 +73,66 @@ pub fn connect(a: *App, s: *Session, ws: *Workspace, open: Open) void {
         s.setError(a.print("{s} has no command to start it. Set one in Settings → Agents.", .{prof.name}));
         return;
     }
+    // An agent started ahead for this folder: its start is behind it.
+    const spare = take(a, s, ws, prof.command);
+    const conn = spare orelse switch (start(a, ws, prof.command)) {
+        .conn => |c| c,
+        .failed => |f| return s.setError(startFailed(a, prof.name, f.exe, f.err)),
+    };
+    s.conn = conn;
+    s.opening = true;
+    // A new session's options are those the agent offered last time: its
+    // models show, and can be picked, while the agent starts.
+    if (open == .new) showOptions(a, s);
+    // Put down while idle, its turns still here as they were: they need no
+    // replay, which for a long session is most of its opening.
+    const keep = open == .load and s.rested and s.thread.turns.items.len > 0;
+    s.rested = false;
+    if (open == .load) {
+        s.clearPermission();
+        s.dropReplay();
+        if (!keep) replayInto(a, s);
+    }
+    const op = Op.make(a, s, open);
+    op.keep_turns = keep;
+    if (spare != null) return greeted(a, conn, op, s);
+    greet(conn, prof.command, .{ .ctx = op, .func = initialized });
+}
+
+/// An agent's process, or why it did not start.
+const Started = union(enum) {
+    conn: *rpc.Conn,
+    failed: struct { exe: []const u8, err: anyerror },
+};
+
+/// Starts an agent's process in `ws`'s folder.
+fn start(a: *App, ws: *Workspace, command: []const []const u8) Started {
     // An agent npx starts runs from npx's cache with node: npx would first
     // ask the registry for a newer version, a second or two each time.
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
-    const argv = npx.direct(arena.allocator(), a.io, a.env, prof.command) orelse prof.command;
-    npx.check(a.gpa, a.io, a.env, prof.command);
-    const conn = rpc.Conn.start(a.gpa, a.io, .{ .argv = argv, .cwd = ws.path, .env = a.env }, .{ .ctx = a, .message = onMessage, .exited = onExited }) catch |e| {
-        s.setError(startFailed(a, prof.name, argv[0], e));
-        return;
-    };
-    s.conn = conn;
-    s.opening = true;
-    if (open == .load) {
-        s.clearPermission();
-        // A session it showed before keeps showing while it replays.
-        s.dropReplay();
-        if (s.thread.turns.items.len > 0) s.replay = .init(a.gpa) else s.thread.reset();
-    }
+    const argv = npx.direct(arena.allocator(), a.io, a.env, command) orelse command;
+    npx.check(a.gpa, a.io, a.env, command);
+    const conn = rpc.Conn.start(a.gpa, a.io, .{ .argv = argv, .cwd = ws.path, .env = a.env }, .{ .ctx = a, .message = onMessage, .exited = onExited }) catch |e|
+        return .{ .failed = .{ .exe = a.print("{s}", .{argv[0]}), .err = e } };
+    return .{ .conn = conn };
+}
+
+/// Greets an agent's process: `initialize`, answered to `cb`.
+fn greet(conn: *rpc.Conn, command: []const []const u8, cb: rpc.Callback) void {
     const fs = .{ .readTextFile = false, .writeTextFile = false };
     const info = .{ .name = "bm-relay", .title = "BM Relay", .version = version };
-    const cb: rpc.Callback = .{ .ctx = Op.make(a, s, open), .func = initialized };
     // Subagents shown: Codex's adapter then sends what they do, as sessions
     // of their own. Claude Code's would hide its Task calls in that form;
     // without it, it stamps a subagent's updates with the call instead.
-    if (runsClaudeCode(prof.command))
-        conn.request("initialize", .{ .protocolVersion = 1, .clientCapabilities = .{ .fs = fs, .terminal = false }, .clientInfo = info }, cb)
+    //
+    // Claude Code's adapter sends a command's output as it runs, as what came
+    // since (`terminal_output_delta`), when told the client takes it: the
+    // output shows while the command runs, and each update carries only what
+    // is new rather than all of it again.
+    const term = .{ .terminal_output = true, .terminal_output_delta = true };
+    if (runsClaudeCode(command))
+        conn.request("initialize", .{ .protocolVersion = 1, .clientCapabilities = .{ .fs = fs, .terminal = false, ._meta = term }, .clientInfo = info }, cb)
     else
         conn.request("initialize", .{ .protocolVersion = 1, .clientCapabilities = .{ .fs = fs, .terminal = false, .subagents = .{} }, .clientInfo = info }, cb);
 }
@@ -109,6 +146,12 @@ pub fn startFailed(a: *App, name: []const u8, exe: []const u8, e: anyerror) []co
         return a.print("Could not start {s}: `{s}` is not installed, or not on PATH. Install it, or set its command in Settings → Agents.", .{ name, exe });
     }
     return a.print("Could not start {s} (`{s}`): {s}", .{ name, exe, @errorName(e) });
+}
+
+/// Gets `s` ready for its turns to replay: one it showed before keeps
+/// showing them while it does.
+fn replayInto(a: *App, s: *Session) void {
+    if (s.thread.turns.items.len > 0) s.replay = .init(a.gpa) else s.thread.reset();
 }
 
 pub fn runsClaudeCode(command: []const []const u8) bool {
@@ -132,7 +175,14 @@ fn initialized(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             s.caps = proto.parseCapabilities(s.caps_arena.allocator(), v);
         },
     }
+    greeted(a, conn, op, s);
+}
+
+/// The agent of `s` is up and greeted: its session is opened in it. And
+/// the next session's agent starts, ahead of it.
+fn greeted(a: *App, conn: *rpc.Conn, op: *Op, s: *Session) void {
     const ws = a.workspaceOf(s) orelse return op.free();
+    park(a, s.agent, ws);
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
     const servers = mcpServers(a, arena.allocator(), s.caps);
@@ -147,6 +197,12 @@ fn initialized(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
                 a.redraw();
                 return;
             }
+            if (op.keep_turns and s.caps.resumes) {
+                conn.request("session/resume", .{ .sessionId = id, .cwd = ws.path, .mcpServers = servers }, .{ .ctx = op, .func = resumed });
+                return;
+            }
+            if (op.keep_turns) replayInto(a, s);
+            op.keep_turns = false;
             conn.request("session/load", .{ .sessionId = id, .cwd = ws.path, .mcpServers = servers }, .{ .ctx = op, .func = opened });
         },
         .new => {
@@ -154,7 +210,8 @@ fn initialized(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             // (`create`), so sessions nobody wrote in are not kept by it.
             op.free();
             s.opening = false;
-            showOptions(a, s);
+            // A prompt sent while it started: the session it asks for.
+            if (s.queue.items.len > 0) create(a, s);
             if (a.first_prompt) |p| {
                 a.first_prompt = null;
                 defer a.gpa.free(p);
@@ -258,6 +315,22 @@ fn pairs(ar: std.mem.Allocator, kvs: anytype) json.Value {
     return .{ .array = list };
 }
 
+/// A session resumed, its turns kept; one the agent would not resume
+/// loads instead, its turns replayed.
+fn resumed(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
+    const op: *Op = @ptrCast(@alignCast(ctx.?));
+    if (reply != .err) return opened(ctx, conn, reply);
+    const a = op.a;
+    const s = op.session(conn) orelse return op.free();
+    const ws = a.workspaceOf(s) orelse return op.free();
+    const id = s.id orelse return op.free();
+    var arena: std.heap.ArenaAllocator = .init(a.gpa);
+    defer arena.deinit();
+    op.keep_turns = false;
+    replayInto(a, s);
+    conn.request("session/load", .{ .sessionId = id, .cwd = ws.path, .mcpServers = mcpServers(a, arena.allocator(), s.caps) }, .{ .ctx = op, .func = opened });
+}
+
 fn opened(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
     const op: *Op = @ptrCast(@alignCast(ctx.?));
     defer op.free();
@@ -280,6 +353,8 @@ fn opened(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             s.takeReplay();
             s.thread.settle(a.now());
             s.loaded = true;
+            // Opened to read: at its newest turn.
+            a.to_end = s.key;
         },
         .new => {
             const id = json.str(v, "sessionId") orelse return fail(a, s, "The agent gave the session no id.");
@@ -290,7 +365,6 @@ fn opened(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             _ = turns.sendNext(a, s);
         },
     }
-    a.to_end = true;
     a.redraw();
 }
 
@@ -473,12 +547,14 @@ fn permission(a: *App, s: *Session, conn: *rpc.Conn, id: json.Value, params: ?js
     p.preview = tools.editPreview(ar, a.io, &p.tool, cwd);
     s.permission = p;
     a.notify(a.label(s), tools.question(&p.tool));
-    a.to_end = true;
+    // Not scrolled to: a reader up the transcript sees the arrow to the
+    // end turn amber, and the window's notice.
     a.redraw();
 }
 
 fn onExited(ctx: *anyopaque, conn: *rpc.Conn, why: []const u8) void {
     const a: *App = @ptrCast(@alignCast(ctx));
+    if (a.spare) |sp| if (sp.conn == conn) return drop(a, false);
     const s = sessionOf(a, conn) orelse return;
     s.conn = null;
     s.opening = false;
@@ -518,23 +594,50 @@ pub fn answerPermission(a: *App, s: *Session, kind: ?[]const u8) void {
 /// can be loaded again: their turns replay when they are opened.
 pub fn restIdle(a: *App, keep: [2]?*Session) void {
     for (a.workspaces.items) |w| for (w.sessions.items) |s| {
-        const conn = s.conn orelse continue;
         if (s == keep[0] or s == keep[1] or s == a.beside) continue;
-        if (s.thread.running() or s.permission != null or s.tally != null or s.opening) continue;
-        if (s.isEmpty() or s.id == null or !s.caps.load) continue;
-        var recent = false;
-        for (a.recent.items) |k| if (k == s.key) {
-            recent = true;
-        };
-        if (recent) continue;
-        conn.stop();
-        s.conn = null;
-        s.loaded = false;
+        if (s.conn) |conn| {
+            if (s.thread.running() or s.permission != null or s.tally != null or s.opening) continue;
+            if (s.isEmpty() or s.id == null or !s.caps.load) continue;
+            if (seen(a, s, state.warm)) continue;
+            conn.stop();
+            s.conn = null;
+            s.loaded = false;
+            s.rested = true;
+        }
+        // Put down and not seen lately: its turns go too.
+        if (s.rested and !seen(a, s, state.kept)) release(a, s);
     };
+}
+
+/// `s` is among the last `n` sessions shown.
+fn seen(a: *App, s: *Session, n: usize) bool {
+    for (a.recent.items[0..@min(n, a.recent.items.len)]) |k| if (k == s.key) return true;
+    return false;
+}
+
+/// Lets the turns of `s` go, as it was before it was first opened as the
+/// app started: its name stays in the sidebar, and opened again its agent
+/// replays them (`session/load`). Its agent must be down.
+pub fn release(a: *App, s: *Session) void {
+    std.debug.assert(s.conn == null);
+    // Its name, which may be its thread's.
+    const name = a.gpa.dupe(u8, s.label(&a.store)) catch return;
+    if (s.saved_title) |t| a.gpa.free(t);
+    s.saved_title = name;
+    s.thread.reset();
+    s.dropReplay();
+    s.expanded.clearAndFree(a.gpa);
+    s.open_steps.clearAndFree(a.gpa);
+    s.rows.deinit(a.gpa);
+    s.rows_beside.deinit(a.gpa);
+    s.skipped = null;
+    s.rested = false;
+    s.loaded = false;
 }
 
 /// Stops every agent not running a turn, as the app quits.
 pub fn stopAll(a: *App) void {
+    drop(a, true);
     for (a.workspaces.items) |w| for (w.sessions.items) |s| if (s.conn) |c| {
         c.stop();
         s.conn = null;
@@ -584,4 +687,119 @@ pub fn reload(a: *App, s: *Session) void {
 
 test {
     _ = transcript;
+    _ = @import("resume_test.zig");
+    _ = @import("release_test.zig");
+}
+
+// ---------------------------------------------------------------------------
+// The spare: as dario keeps one, an agent started and greeted before the
+// session that takes it. A new session, or one opened again, on the same
+// agent in the same folder takes it and skips its agent's start: node
+// loading the adapter, a second or more on Windows. One at most, the agent
+// and folder last used: one process more, idle.
+
+pub const Spare = struct {
+    conn: *rpc.Conn,
+    agent: []u8,
+    /// Its command, its words joined by NULs: an agent set up anew since
+    /// starts anew.
+    command: []u8,
+    folder: []u8,
+    /// Its answer to `initialize`, once it came.
+    greeting: ?[]u8 = null,
+
+    fn free(sp: *Spare, gpa: std.mem.Allocator) void {
+        gpa.free(sp.agent);
+        gpa.free(sp.command);
+        gpa.free(sp.folder);
+        if (sp.greeting) |g| gpa.free(g);
+        gpa.destroy(sp);
+    }
+};
+
+fn joined(gpa: std.mem.Allocator, words: []const []const u8) ?[]u8 {
+    return std.mem.join(gpa, "\x00", words) catch null;
+}
+
+fn same(sp: *const Spare, agent_id: []const u8, folder: []const u8, command: []const []const u8) bool {
+    if (!std.mem.eql(u8, sp.agent, agent_id) or !std.mem.eql(u8, sp.folder, folder)) return false;
+    var at: usize = 0;
+    for (command, 0..) |w, i| {
+        if (i > 0) {
+            if (at >= sp.command.len or sp.command[at] != 0) return false;
+            at += 1;
+        }
+        if (!std.mem.startsWith(u8, sp.command[at..], w)) return false;
+        at += w.len;
+    }
+    return at == sp.command.len;
+}
+
+/// Starts the agent `agent_id` in `ws`'s folder, ahead of the session that
+/// will take it, unless one is there already.
+pub fn park(a: *App, agent_id: []const u8, ws: *Workspace) void {
+    if (!a.spares) return;
+    const prof = a.store.agent(agent_id) orelse return;
+    if (prof.command.len == 0) return;
+    if (a.spare) |sp| {
+        if (same(sp, agent_id, ws.path, prof.command)) return;
+        drop(a, true);
+    }
+    const sp = a.gpa.create(Spare) catch return;
+    const agent = a.gpa.dupe(u8, agent_id) catch return a.gpa.destroy(sp);
+    const command = joined(a.gpa, prof.command) orelse {
+        a.gpa.free(agent);
+        return a.gpa.destroy(sp);
+    };
+    const folder = a.gpa.dupe(u8, ws.path) catch {
+        a.gpa.free(agent);
+        a.gpa.free(command);
+        return a.gpa.destroy(sp);
+    };
+    const conn = switch (start(a, ws, prof.command)) {
+        .conn => |c| c,
+        .failed => {
+            a.gpa.free(agent);
+            a.gpa.free(command);
+            a.gpa.free(folder);
+            return a.gpa.destroy(sp);
+        },
+    };
+    sp.* = .{ .conn = conn, .agent = agent, .command = command, .folder = folder };
+    a.spare = sp;
+    greet(conn, prof.command, .{ .ctx = a, .func = spareGreeted });
+}
+
+fn spareGreeted(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
+    const a: *App = @ptrCast(@alignCast(ctx.?));
+    const sp = a.spare orelse return;
+    if (sp.conn != conn) return;
+    switch (reply) {
+        .gone => {},
+        .err => drop(a, true),
+        .ok => |v| sp.greeting = json.stringify(a.gpa, v) catch return drop(a, true),
+    }
+}
+
+/// The spare, if it suits `s` and is greeted: its connection, now the
+/// session's, its capabilities the session's.
+fn take(a: *App, s: *Session, ws: *Workspace, command: []const []const u8) ?*rpc.Conn {
+    const sp = a.spare orelse return null;
+    const greeting = sp.greeting orelse return null;
+    if (!same(sp, s.agent, ws.path, command)) return null;
+    _ = s.caps_arena.reset(.free_all);
+    const v = std.json.parseFromSliceLeaky(json.Value, s.caps_arena.allocator(), greeting, .{}) catch return null;
+    s.caps = proto.parseCapabilities(s.caps_arena.allocator(), v);
+    const conn = sp.conn;
+    a.spare = null;
+    sp.free(a.gpa);
+    return conn;
+}
+
+/// Lets the spare go: its process stopped too where `stop`.
+fn drop(a: *App, stop: bool) void {
+    const sp = a.spare orelse return;
+    a.spare = null;
+    if (stop) sp.conn.stop();
+    sp.free(a.gpa);
 }

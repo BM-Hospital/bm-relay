@@ -20,7 +20,9 @@ const Item = transcript.Item;
 pub const Entry = union(enum) {
     say: struct { body: []const u8, at: usize },
     thought: struct { body: []const u8, at: usize, open: bool },
-    step: struct { tool: *Tool, more: usize, group: ?usize, open: bool },
+    /// `summary`: what a folded run did, in a sentence ("Read 3 files,
+    /// searched for 2 patterns"), shown instead of its first call.
+    step: struct { tool: *Tool, more: usize, group: ?usize, open: bool, summary: ?[]const u8 = null },
     output: []const u8,
     /// A subagent's own log, folded under the step that started it.
     agent: struct { tool: *Tool, at: usize, open: bool },
@@ -30,8 +32,17 @@ fn settled(x: *const Tool) bool {
     return !tools.failed(x) and !tools.live(x) and tools.delegated(x) == null;
 }
 
+/// Whether the done calls `x` and `next` fold into one step: of one kind,
+/// or both only looking (reads, searches, fetches: Claude Code's own log
+/// folds those into a sentence).
+fn folds(x: *const Tool, next: *const Tool) bool {
+    if (!settled(next)) return false;
+    return std.mem.eql(u8, next.kind, x.kind) or (tools.looks(x) and tools.looks(next));
+}
+
 /// The log's entries, in `ar`'s memory: thoughts in a row join, calls of
-/// one kind in a row fold into one step (opened, they list each).
+/// one kind in a row fold into one step, and so do calls that only look
+/// (opened, they list each).
 pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []const Item) []Entry {
     var out: std.ArrayList(Entry) = .empty;
     var i: usize = 0;
@@ -59,8 +70,7 @@ pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []co
         var run: usize = 1;
         if (settled(tool)) {
             while (i + run < work.len and work[i + run] == .tool) {
-                const next = work[i + run].tool;
-                if (!std.mem.eql(u8, next.kind, tool.kind) or !settled(next)) break;
+                if (!folds(tool, work[i + run].tool)) break;
                 run += 1;
             }
         }
@@ -71,23 +81,70 @@ pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []co
             i += run;
             continue;
         }
+        var summary: ?[]const u8 = null;
+        if (more > 0 and tools.looks(tool)) {
+            if (ar.alloc(*const Tool, run)) |calls| {
+                for (calls, work[i .. i + run]) |*x, it| x.* = it.tool;
+                summary = tools.sentence(ar, calls);
+            } else |_| {}
+        }
         i += run;
-        out.append(ar, .{ .step = .{ .tool = tool, .more = more, .group = if (more > 0) at else null, .open = false } }) catch {};
+        out.append(ar, .{ .step = .{ .tool = tool, .more = more, .group = if (more > 0) at else null, .open = false, .summary = summary } }) catch {};
         if (tool.children.items.len > 0) out.append(ar, .{ .agent = .{ .tool = tool, .at = at, .open = turns.stepOpen(s, turn, at) } }) catch {};
-        const shown: ?[]const u8 = if (tools.failed(tool)) tool.output else tools.report(ar, tool);
-        if (shown) |text| if (lastLines(ar, text, 6)) |l| out.append(ar, .{ .output = l }) catch {};
+        // A command running shows what it prints last, as it prints it; one
+        // that failed, how it ended.
+        const running = more == 0 and tools.live(tool) and std.mem.eql(u8, tool.kind, "execute");
+        const shown: ?[]const u8 = if (tools.failed(tool) or running) tool.output else tools.report(ar, tool);
+        if (shown) |text| if (lastLines(ar, text, if (running) 4 else 6)) |l| out.append(ar, .{ .output = l }) catch {};
     }
     return out.items;
 }
 
-/// The last `n` lines of `text` that hold something.
+/// The last `n` lines of `text` that hold something, without the colours a
+/// terminal would show (ANSI escapes) or the fence a command's output came
+/// in as Markdown.
 fn lastLines(ar: std.mem.Allocator, text: []const u8, n: usize) ?[]const u8 {
+    // From the end: a long command's output is read back no further than
+    // the lines shown.
     var lines: std.ArrayList([]const u8) = .empty;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |l| if (std.mem.trim(u8, l, " \r\t").len > 0) lines.append(ar, std.mem.trimEnd(u8, l, "\r")) catch {};
+    var it = std.mem.splitBackwardsScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        if (lines.items.len == n) break;
+        const l = std.mem.trimEnd(u8, plain(ar, raw), "\r");
+        const bare = std.mem.trim(u8, l, " \t");
+        if (bare.len == 0 or std.mem.startsWith(u8, bare, "```")) continue;
+        lines.append(ar, l) catch {};
+    }
     if (lines.items.len == 0) return null;
-    const from = lines.items.len -| n;
-    return std.mem.join(ar, "\n", lines.items[from..]) catch null;
+    std.mem.reverse([]const u8, lines.items);
+    return std.mem.join(ar, "\n", lines.items) catch null;
+}
+
+/// `line` without ANSI escapes (colours, the cursor's moves); itself when it
+/// has none.
+fn plain(ar: std.mem.Allocator, line: []const u8) []const u8 {
+    if (std.mem.indexOfScalar(u8, line, 0x1b) == null) return line;
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < line.len) {
+        if (line[i] != 0x1b) {
+            out.append(ar, line[i]) catch return line;
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if (i < line.len and line[i] == '[') {
+            // CSI: parameters, then a final byte from @ to ~.
+            i += 1;
+            while (i < line.len and !(line[i] >= 0x40 and line[i] <= 0x7e)) i += 1;
+            i += 1;
+        } else if (i < line.len and line[i] == ']') {
+            // OSC: to BEL or ESC \.
+            while (i < line.len and line[i] != 0x07 and line[i] != 0x1b) i += 1;
+            i += if (i < line.len and line[i] == 0x1b) 2 else 1;
+        } else i += 1;
+    }
+    return out.items;
 }
 
 fn isStep(list: []const Entry, i: usize) bool {
@@ -110,7 +167,7 @@ pub fn draw(a: *App, c: *ui.Context, s: *Session, turn: usize, list: []const Ent
             .agent => |x| agent(a, c, s, turn, x.tool, x.at, x.open, asking),
             .step => |x| {
                 const waiting = if (asking) |id| std.mem.eql(u8, id, x.tool.id) else false;
-                step(a, c, s, turn, x.tool, x.more, x.group, x.open, above, below, waiting);
+                step(a, c, s, turn, x.tool, x.more, x.group, x.open, above, below, waiting, x.summary);
             },
         }
     }
@@ -264,8 +321,8 @@ pub fn stepColor(x: *const Tool) ui.Color {
     return t.gray_700;
 }
 
-fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize, group: ?usize, open: bool, above: bool, below: bool, waiting: bool) void {
-    const words = if (waiting) tools.awaiting(x) else tools.step(x);
+fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize, group: ?usize, open: bool, above: bool, below: bool, waiting: bool, summary: ?[]const u8) void {
+    const words: [2][]const u8 = if (summary) |line| .{ line, "" } else if (waiting) tools.awaiting(x) else tools.step(x);
     const bad = tools.failed(x);
     const now = tools.live(x) and !waiting;
     const tone = if (bad) t.red_900 else if (now) t.gray_1000 else t.gray_700;
@@ -293,7 +350,7 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
             if (fullDetail(c, detail)) |full| ui.tooltip(c, d.interaction(), full);
         }
         if (std.mem.eql(u8, x.kind, "edit") and !bad) if (tools.editStat(c.alloc(), x)) |st| comp.stat(c, st[0], st[1]);
-        if (more > 0) ui.text(c, c.print("+{d} more", .{more}), .{ .size = 12, .color = t.gray_700 });
+        if (more > 0 and summary == null) ui.text(c, c.print("+{d} more", .{more}), .{ .size = 12, .color = t.gray_700 });
         if (group != null) chevron(c, open, t.gray_700);
     }
     row.end();
@@ -361,4 +418,15 @@ test "like calls fold and failures stand alone" {
     const opened = entries(arena.allocator(), s, 0, th.turns.items[0].items.items);
     try testing.expectEqual(@as(usize, 7), opened.len);
     try testing.expect(opened[1].step.open);
+}
+
+test "a running command shows its last lines, plain" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    try testing.expectEqualStrings("c\nd", lastLines(ar, "a\n\nb\nc\n\x1b[32md\x1b[0m\n", 2).?);
+    try testing.expectEqualStrings("a.txt", lastLines(ar, "```console\na.txt\n```", 6).?);
+    try testing.expectEqualStrings("title", plain(ar, "\x1b]0;x\x07title"));
+    try testing.expect(lastLines(ar, "\n \n", 3) == null);
 }

@@ -103,7 +103,8 @@ fn picker(a: *App, c: *ui.Context) void {
         const row = ui.div(c).row().wFull().h(34).px(10).gap(10).itemsCenter().rounded(6).control();
         if (i == p.selected) _ = row.bg(t.alpha_200);
         _ = row.hover(t.alpha_200);
-        comp.icon(c, if (p.kind == '/') "bolt" else "file", .{ .size = 14, .color = if (p.kind == '/') t.purple_900 else t.blue_900 });
+        const look = originLook(it);
+        comp.icon(c, look.icon, .{ .size = 14, .color = look.color });
         {
             // A long name is cut too, its description first.
             const name = ui.div(c).maxW(260).clip();
@@ -115,6 +116,13 @@ fn picker(a: *App, c: *ui.Context) void {
             defer rest.end();
             ui.text(c, it.detail, .{ .size = 12, .color = t.gray_700 });
         }
+        // Where it comes from: the folder, home, or the agent itself.
+        if (it.origin != null) {
+            const tag = ui.div(c).row().h(20).px(7).itemsCenter().rounded(5).bg(look.color.alpha(0.14));
+            ui.text(c, draft.originLabel(a, it), .{ .size = 11, .weight = .medium, .color = look.color });
+            tag.end();
+            if (it.path.len > 0) ui.tooltip(c, tag.interaction(), it.path);
+        }
         row.end();
         if (comp.press(row)) {
             a.picker.?.selected = i;
@@ -123,6 +131,19 @@ fn picker(a: *App, c: *ui.Context) void {
             c.focus = a.composer.id;
         }
     }
+}
+
+const Look = struct { icon: []const u8, color: ui.Color };
+
+/// A picker row's icon and color: a file; the folder's skill or command,
+/// home's, or the agent's own.
+fn originLook(it: draft.Item) Look {
+    const o = it.origin orelse return .{ .icon = "file", .color = t.blue_900 };
+    return switch (o) {
+        .project => .{ .icon = if (it.command) "terminal" else "folder", .color = t.green_900 },
+        .global => .{ .icon = if (it.command) "terminal" else "globe", .color = t.purple_900 },
+        .agent => .{ .icon = "bolt", .color = t.amber_700 },
+    };
 }
 
 fn card(a: *App, c: *ui.Context) void {
@@ -148,7 +169,7 @@ fn card(a: *App, c: *ui.Context) void {
     if (over) _ = box.bg(t.gray_100.mix(t.accent, 0.08));
     keys(a, c, focused);
     const hint = if (s) |x| (if (x.isEmpty()) "Describe a change. @ to mention files, / for skills" else "Reply, or type @ for files and / for skills") else "Describe a change. @ to mention files, / for skills";
-    const r = ui.textArea(c, &a.composer, .{ .lines = .{ 1, 12 }, .placeholder = hint, .bare = true, .size = 14 });
+    const r = ui.textArea(c, &a.composer, .{ .lines = .{ 1, 12 }, .placeholder = hint, .bare = true, .size = 14, .decor = @import("composer_decor.zig").of(a) });
     if (r.changed) draft.updatePicker(a);
     // Nothing else holds the keyboard: the draft takes it.
     if (c.focus == 0 and a.composer.id != 0 and a.dialog == null and !a.viewer.overlay.open and !a.palette.open) c.focus = a.composer.id;
@@ -296,7 +317,11 @@ fn fileChip(c: *ui.Context, f: state.Attachment) bool {
     {
         const col = ui.div(c).column().grow().w(0).gap(2).clip();
         defer col.end();
-        ui.text(c, f.name, .{ .size = 13, .weight = .medium });
+        {
+            const name = ui.div(c).row().wFull();
+            defer name.end();
+            comp.fitted(c, f.name, .{ .size = 13, .weight = .medium }, .middle);
+        }
         var buf: [32]u8 = undefined;
         const ext = std.fs.path.extension(f.name);
         const kind = if (ext.len > 1) c.print("{s} · ", .{ext[1..]}) else "";
@@ -310,6 +335,7 @@ fn fileChip(c: *ui.Context, f: state.Attachment) bool {
         if (hot and comp.press(x)) gone = true;
     }
     chip.end();
+    ui.tooltip(c, chip.interaction(), f.name);
     return gone;
 }
 
@@ -369,7 +395,8 @@ fn sendButton(a: *App, c: *ui.Context) void {
     const running = if (s) |x| x.thread.running() else false;
     const drafted = a.composer.len() > 0 or a.attachments.items.len > 0;
     const stop = running and !drafted;
-    const ready = if (s) |x| x.live() else false;
+    // Starting, a new session takes its prompt: it waits for the agent.
+    const ready = if (s) |x| x.live() or x.starting() else false;
     // A draft typed while it runs goes in the queue; stopping stays a press away.
     if (running and drafted) stopButton(a, c);
     const b = ui.div(c).w(32).h(32).center().rounded(16).bg(if (ready or stop) t.accent else t.gray_500).control();

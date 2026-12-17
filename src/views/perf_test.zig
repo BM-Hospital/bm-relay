@@ -183,7 +183,7 @@ var system: myzig.App = undefined;
 
 fn open(gpa: std.mem.Allocator, env: *std.process.Environ.Map) !*App {
     const a = try ct.makeApp(gpa, env);
-    system.dark = true;
+    if (@hasField(myzig.App, "dark")) system.dark = true;
     a.app = &system;
     a.store.data.sidebar_width = 264;
     return a;
@@ -449,7 +449,7 @@ test "perf: a recorded session replayed" {
         var worst: f64 = 0;
         for (0..3) |_| for (list) |s| {
             a.active = s;
-            a.to_end = true;
+            a.to_end = s.key;
             var sum: f64 = 0;
             for (0..3) |_| {
                 frameTimed(&tester, &st, 0);
@@ -465,7 +465,7 @@ test "perf: a recorded session replayed" {
             var sw: Stats = .{ .name = name };
             for (list) |s| {
                 a.active = s;
-                a.to_end = true;
+                a.to_end = s.key;
                 for (0..3) |_| tester.frame();
                 for (0..400) |_| {
                     tester.ctx.input.mouse = .{ .x = 1000, .y = 400 };

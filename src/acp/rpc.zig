@@ -73,7 +73,9 @@ pub const Conn = struct {
         out.detach();
         if (c.p.stderr) |f| {
             c.p.stderr = null;
-            if (std.Thread.spawn(.{ .stack_size = 256 << 10 }, errLoop, .{ c, f })) |t| t.detach() else |_| {
+            // As big as the reader's: glibc refuses a smaller stack than a
+            // thread's TLS needs (EINVAL, which Zig takes for a bug).
+            if (std.Thread.spawn(.{ .stack_size = 1 << 20 }, errLoop, .{ c, f })) |t| t.detach() else |_| {
                 f.close(io);
                 _ = c.refs.fetchSub(1, .acq_rel);
             }
