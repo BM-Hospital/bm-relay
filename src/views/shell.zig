@@ -264,14 +264,13 @@ fn folderMenu(a: *App, c: *ui.Context, w: *Workspace, wi: usize, target: ui.Inte
 fn sessionRow(a: *App, c: *ui.Context, s: *Session) void {
     c.keyed(s);
     const selected = a.page == .session and a.active == s;
-    const r = ui.div(c).row().wFull().h(30).pl(4).pr(8).gap(6).itemsCenter().rounded(6).control();
+    const r = ui.div(c).row().wFull().h(30).pl(8).pr(8).gap(6).itemsCenter().rounded(6).control();
     const it = r.interaction();
     const menu_open = a.menus.row.isOpen() and a.menus.row.owner == it.id;
     if (selected or menu_open) _ = r.bg(t.alpha_300);
     _ = r.hover(t.alpha_200);
     if (it.hovered) c.cursor = .hand;
-    // The open session: a bar at its start, its name brighter and bolder.
-    ui.div(c).w(3).h(16).rounded(2).bg(if (selected) t.accent else t.accent.alpha(0)).end();
+    // The open session: its row filled, its name brighter and bolder.
     clipped(c, a.label(s), .{ .size = 13, .weight = if (selected) .medium else .regular, .color = if (selected) t.gray_1000 else t.gray_900 });
     {
         const tail = ui.div(c).row().h(20).gap(6).itemsCenter().justifyEnd();
