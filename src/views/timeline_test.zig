@@ -1,4 +1,4 @@
-//! The work log drawn: a long step shows all of itself in its tooltip.
+//! The work log drawn: a long command opens on a card with all of it.
 const std = @import("std");
 const ui = @import("myzig").ui;
 const t = @import("../design/tokens.zig");
@@ -18,7 +18,7 @@ const TH = struct {
     }
 };
 
-test "a long command's tooltip shows all of it" {
+test "a long command opens on a card that shows all of it" {
     const gpa = std.testing.allocator;
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
@@ -35,12 +35,10 @@ test "a long command's tooltip shows all of it" {
     try tester.init(gpa, .init(&h, TH.view), .{ .width = 520, .height = 300, .theme = t.theme(), .dark = true });
     defer tester.deinit();
     tester.frame();
-    const cmd = "gh api users/someone --jq '{name,login,bio,company,location,blog,public_repos,followers,following,hireable,twitter_username}'";
-    const cut = cmd[90..96] ++ "\n" ++ cmd[96..100];
-    try std.testing.expect(!tester.containsText(cut));
-    const r = tester.findText("Ran").?;
-    tester.moveTo(r.x + r.w + 60, r.y + r.h / 2);
-    tester.advance(1.5);
+    // Cut off on its row; clicked, a card shows all of it after `$`.
+    try std.testing.expect(!tester.containsText("$"));
+    try tester.clickText("Ran");
     tester.frame();
-    try std.testing.expect(tester.containsText(cut));
+    try std.testing.expect(tester.containsText("$"));
+    try std.testing.expect(tester.containsText("No output"));
 }

@@ -112,6 +112,8 @@ pub fn editLines(a: std.mem.Allocator, t: *const Tool) ?[]git.DiffLine {
 pub fn opens(t: *const Tool) bool {
     if (tools.delegated(t) != null) return false;
     if (eq(u8, t.kind, "edit") or eq(u8, t.kind, "move")) return tools.editTexts(t) != null or t.diff != null or tools.field(t, "content") != null;
+    // A command opens on all of it, printed something or not.
+    if (eq(u8, t.kind, "execute")) return true;
     return std.mem.trim(u8, t.output, " \r\n\t`").len > 0;
 }
 
