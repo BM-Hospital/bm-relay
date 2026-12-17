@@ -86,8 +86,10 @@ pub const Data = struct {
     accent: []const u8 = "green",
     /// Every text scaled by it: 1 is as designed.
     text_size: f32 = 1,
-    /// Rings round working folders' marks, waves over the composer.
+    /// Rings round working folders' marks.
     motion: bool = true,
+    /// Snow over the composer.
+    snow: bool = true,
     /// The sidebar's width in points, as last dragged.
     sidebar_width: f32 = 264,
 };

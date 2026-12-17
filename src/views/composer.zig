@@ -34,14 +34,15 @@ pub fn draw(a: *App, c: *ui.Context) void {
     c.keyed(@as(u32, 0xc0de));
     const holder = ui.div(c).column().wFull();
     defer holder.end();
-    if (a.store.data.motion) {
-        // Over the card's top edge, as wide as the card less its corners.
-        const width = if (holder.interaction().rect) |r| r.w - 48 else 0;
-        const band = ui.div(c).absolute().offset(24, -26).h(30);
-        if (width > 0) fx.waves(c, &a.waves, width, if (a.active) |s| s.thread.running() else false);
-        band.end();
-    }
     card(a, c);
+    // Over the card: the drift on its top edge, the frost in its corners,
+    // the flakes above. Its size is the card's as last laid out.
+    if (a.store.data.snow) if (holder.interaction().rect) |r| {
+        const over = ui.div(c).absolute().offset(0, -fx.snow_h);
+        // Still while the window is behind others: no frames spent on it.
+        fx.snow(c, &a.snow, r.w, r.h, if (a.window) |win| win.isFocused() else true);
+        over.end();
+    };
 }
 
 /// What waits above the composer: a retry, prompts steering the turn,
@@ -199,7 +200,7 @@ fn card(a: *App, c: *ui.Context) void {
         "Reply, or type @ for files and / for skills") else "Describe a change. @ to mention files, / for skills";
     const r = ui.textArea(c, &a.composer, .{ .lines = .{ 1, 12 }, .placeholder = hint, .bare = true, .size = 14, .decor = @import("composer_decor.zig").of(a) });
     if (r.changed) draft.updatePicker(a);
-    fx.typed(&a.waves, c, a.composer.len());
+    if (a.store.data.snow) fx.typed(&a.snow, if (box.interaction().rect) |rect| rect.w else 0, a.composer.len());
     // Nothing else holds the keyboard: the draft takes it.
     if (c.focus == 0 and a.composer.id != 0 and a.dialog == null and !a.viewer.overlay.open and !a.palette.open) c.focus = a.composer.id;
     if (box.clicked() and !focused) c.focus = a.composer.id;

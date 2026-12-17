@@ -239,7 +239,7 @@ fn folderMark(c: *ui.Context, name: []const u8, current: bool, on: bool) void {
     const r = fx.ring(c, 20, 5, on);
     defer r.end();
     // Solid under its colour: the ring shows round it, not through it.
-    const base = ui.div(c).w(20).h(20).rounded(5).bg(t.background_200);
+    const base = fx.ringBase(c, 20, 5);
     defer base.end();
     const b = ui.div(c).w(20).h(20).center().rounded(5).bg(hue.alpha(if (current) 0.26 else 0.16));
     defer b.end();

@@ -1,8 +1,6 @@
-//! Motion that says the app works: a ring turning round a folder's mark
-//! while one of its sessions works, and a band of waves over the composer
-//! that swells as keys are typed and drifts while the agent works. Still
-//! when nothing happens, so an idle app asks for no frames; off altogether
-//! in Settings, Appearance ("Motion").
+//! Motion: a ring turning round a folder's mark while one of its sessions
+//! works (Settings, Appearance, "Working ring"), and snow over the composer
+//! (Settings, Appearance, "Snow").
 const std = @import("std");
 const ui = @import("myzig").ui;
 const t = @import("tokens.zig");
@@ -23,109 +21,392 @@ fn gradient(c: *ui.Context, d: ui.Div, g: ui.Gradient) void {
     c.node(d.index).style.gradient = p;
 }
 
-/// Room a ring takes round its mark, on each side.
-pub const ring_pad: f32 = 2;
+/// Room a ring takes round its mark, on each side: the ring, and a hair
+/// of the background between it and the mark.
+pub const ring_pad: f32 = 3;
 
-/// Begins a box `size` points (plus the ring) round a mark: while `on`, a
-/// ring of the effects' colours turns round it. The box is as large either
-/// way, so nothing moves as the ring comes and goes. End it with `.end()`.
+/// Begins a box `size` points (plus the ring) round a mark: while `on`, an
+/// arc turns round it on a faint track, brightest at its head. The box is as
+/// large either way, so nothing moves as the ring comes and goes. Put the
+/// mark in it on a solid base (`ringBase`), and end it with `.end()`.
 pub fn ring(c: *ui.Context, size: f32, radius: f32, on: bool) ui.Div {
     const box = ui.div(c).w(size + 2 * ring_pad).h(size + 2 * ring_pad).center().rounded(radius + ring_pad);
     if (on) {
-        const turn: f32 = @floatCast(@mod(c.time, 1.4) / 1.4 * 360);
-        gradient(c, box, .{ .kind = .conic, .start = turn, .stops = &.{
-            .{ .color = t.purple_900.alpha(0), .at = 0 },
-            .{ .color = t.purple_900.alpha(0.2), .at = 0.35 },
-            .{ .color = t.pink_900, .at = 0.8 },
-            .{ .color = t.blue_900, .at = 1 },
+        const turn: f32 = @floatCast(@mod(c.time, 1.2) / 1.2 * 360);
+        // A third of the way round, then the track: from the tail's fade
+        // to the head, as light as the effects' pink goes.
+        const track = t.gray_1000.alpha(0.12);
+        gradient(c, box, .{ .kind = .conic, .start = turn, .oklab = true, .stops = &.{
+            .{ .color = track, .at = 0 },
+            .{ .color = track, .at = 0.6 },
+            .{ .color = t.purple_900.alpha(0.5), .at = 0.72 },
+            .{ .color = t.pink_900, .at = 0.92 },
+            .{ .color = t.pink_900.mix(.white, 0.45), .at = 1 },
         } });
         tick(c);
     }
     return box;
 }
 
-/// The band's state: when a key was last typed.
-pub const Waves = struct {
-    kick: f64 = -100,
-    /// The draft's length as last seen: typing kicks the band, a draft
-    /// cleared by sending does not.
-    len: usize = 0,
-};
-
-/// How much a typed key still swells the band: 1 as it is typed, gone in
-/// most of a second.
-fn energy(w: *const Waves, now: f64) f32 {
-    const since: f32 = @floatCast(now - w.kick);
-    if (since < 0 or since > 0.9) return 0;
-    const x = 1 - since / 0.9;
-    return x * x;
+/// The solid base a ringed mark sits on, a hair inside the ring.
+pub fn ringBase(c: *ui.Context, size: f32, radius: f32) ui.Div {
+    const room = size + 2 * (ring_pad - 2);
+    return ui.div(c).w(room).h(room).center().rounded(radius + ring_pad - 2).bg(t.background_200);
 }
 
-const Band = struct { time: f32, e: f32, working: bool };
+// Snow over the composer. A drift lies along the card's top edge, a faint
+// light of the effects' colours behind it, frost in the card's top
+// corners: all of it still, drawn once (`frozen`). Flakes fall onto the
+// drift, swaying; a key typed throws a puff of snow up where the draft
+// ends, with a flash of light, and a draft sent throws more: these move,
+// drawn each frame (`falling`), 24 frames a second, 40 while puffs fly.
 
-fn drawBand(b: Band, p: *ui.Painter) void {
-    const w = p.size.w;
-    const h = p.size.h;
-    const hues = [_]ui.Color{ t.pink_900, t.purple_900, t.blue_900 };
-    const layers = [_]struct { amp: f32, freq: f32, speed: f32, alpha: f32 }{
-        .{ .amp = 1, .freq = 0.018, .speed = 0.9, .alpha = 0.42 },
-        .{ .amp = 0.8, .freq = 0.027, .speed = -1.3, .alpha = 0.34 },
-        .{ .amp = 0.6, .freq = 0.041, .speed = 1.7, .alpha = 0.3 },
-    };
-    const calm: f32 = if (b.working) 4 else 3;
-    for (layers, 0..) |l, i| {
-        var path = p.path();
-        path.moveTo(0, h);
-        const steps: usize = 64;
-        for (0..steps + 1) |k| {
-            const x = w * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(steps));
-            // Its two ends sink to nothing: the band fades out at its sides.
-            const edge = @sin(std.math.pi * x / w);
-            const slow = @sin(x * l.freq + b.time * l.speed + @as(f32, @floatFromInt(i)));
-            const fast = @sin(x * l.freq * 3.1 + b.time * 9 * l.speed);
-            const lift = (calm * (1 + slow) + b.e * 14 * (0.6 + 0.4 * fast)) * l.amp * edge;
-            path.lineTo(x, h - 2 - lift);
+/// How far over the card the snow reaches, in points.
+pub const snow_h: f32 = 66;
+/// The card's corner radius: the snow keeps inside its straight edge.
+const corner: f32 = 20;
+
+const purple = ui.Color.hex(0xa646c4);
+const pink = ui.Color.hex(0xeb6db8);
+const blush = ui.Color.hex(0xf498ce);
+
+/// The three colours across the drift, `u` from 0 to 1.
+fn hueAt(u: f32) ui.Color {
+    return if (u < 0.5) purple.mix(pink, u * 2) else pink.mix(blush, (u - 0.5) * 2);
+}
+
+/// The drift's height at `u` along it, from 0 to 1: bumps of snow, its
+/// ends sinking smoothly to nothing.
+fn drift(u: f32) f32 {
+    const e = @min(1, @min(u / 0.14, (1 - u) / 0.14));
+    const s = e * e * (3 - 2 * e);
+    const bumps = 0.58 + 0.22 * @sin(u * std.math.pi * 5 + 0.35) + 0.13 * @sin(u * std.math.pi * 11 + 1.8) + 0.07 * @cos(u * std.math.pi * 19 - 0.6);
+    return s * s * @max(0.24, bumps);
+}
+
+const drift_h: f32 = 8.4;
+
+/// A random number from 0 to 1, the next of `seed`'s.
+fn rand(seed: *u32) f32 {
+    seed.* = @truncate(@as(u64, seed.*) * 16807 % 2147483647);
+    return @floatCast(@as(f64, @floatFromInt(seed.* - 1)) / 2147483646.0);
+}
+
+const Flake = struct { x: f32 = 0, y: f32 = 0, vx: f32 = 0, vy: f32 = 0, r: f32 = 0, depth: f32 = 0, phase: f32 = 0, sway: f32 = 0, u: f32 = 0 };
+const Puff = struct { x: f32, y: f32, vx: f32, vy: f32, r: f32, life: f32 = 0, max: f32, u: f32, star: bool };
+const Flash = struct { u: f32, age: f32 = 0, max: f32, strength: f32 };
+
+/// The snow's state: its flakes, the puffs flying, the flashes of light.
+pub const Snow = struct {
+    flakes: [30]Flake = @splat(.{}),
+    puffs: [48]Puff = undefined,
+    n_puffs: usize = 0,
+    flashes: [6]Flash = undefined,
+    n_flashes: usize = 0,
+    seed: u32 = 20261211,
+    started: bool = false,
+    last: f64 = 0,
+    /// The draft's length as last seen: longer, a key was typed; emptied, sent.
+    len: usize = 0,
+
+    fn flake(s: *Snow, w: f32, anywhere: bool) Flake {
+        const depth = 0.45 + rand(&s.seed) * 0.55;
+        const u = 0.04 + rand(&s.seed) * 0.92;
+        const left = corner + 2;
+        return .{
+            .x = left + u * @max(40, w - 2 * left),
+            .y = if (anywhere) 4 + rand(&s.seed) * (snow_h - 8) else 2 + rand(&s.seed) * 10,
+            .vx = (rand(&s.seed) - 0.5) * 4.2,
+            .vy = (6.5 + rand(&s.seed) * 9.5) * depth,
+            .r = (0.45 + rand(&s.seed) * 0.68) * depth,
+            .depth = depth,
+            .phase = rand(&s.seed) * std.math.tau,
+            .sway = 3.2 + rand(&s.seed) * 4.2,
+            .u = u,
+        };
+    }
+
+    /// Snow thrown up from the drift at `u`: a few for a key, more, from
+    /// the middle and wider, for a draft sent.
+    fn puff(s: *Snow, w: f32, u: f32, big: bool) void {
+        const n: usize = if (big) 18 else 6;
+        const left = corner + 4;
+        for (0..n) |_| {
+            if (s.n_puffs == s.puffs.len) break;
+            const at = std.math.clamp(u + (rand(&s.seed) - 0.5) * @as(f32, if (big) 0.88 else 0.24), 0.06, 0.94);
+            const star = rand(&s.seed) < @as(f32, if (big) 0.36 else 0.24);
+            s.puffs[s.n_puffs] = .{
+                .x = left + at * @max(40, w - 2 * left),
+                .y = snow_h - drift_h * drift(at),
+                .vx = (rand(&s.seed) - 0.5) * @as(f32, if (big) 68 else 48),
+                .vy = -(if (big) 34 + rand(&s.seed) * 48 else 22 + rand(&s.seed) * 34),
+                .r = if (star) 0.95 + rand(&s.seed) * 0.48 else 0.58 + rand(&s.seed) * 0.42,
+                .max = @as(f32, if (big) 0.8 else 0.64) + rand(&s.seed) * 0.4,
+                .u = at,
+                .star = star,
+            };
+            s.n_puffs += 1;
         }
-        path.lineTo(w, h);
-        path.close();
-        const a = @min(1, l.alpha * (1 + b.e));
-        p.fill(&path, .{ .linear = .{ .from = .{ 0, 0 }, .to = .{ w, 0 }, .stops = &.{
-            .{ .offset = 0, .color = hues[0].alpha(0) },
-            .{ .offset = 0.2, .color = hues[i % 3].alpha(a) },
-            .{ .offset = 0.5, .color = hues[(i + 1) % 3].alpha(a) },
-            .{ .offset = 0.8, .color = hues[(i + 2) % 3].alpha(a) },
-            .{ .offset = 1, .color = hues[2].alpha(0) },
-        } } });
+        if (s.n_flashes == s.flashes.len) {
+            std.mem.copyForwards(Flash, s.flashes[0 .. s.flashes.len - 1], s.flashes[1..]);
+            s.n_flashes -= 1;
+        }
+        s.flashes[s.n_flashes] = .{ .u = if (big) 0.5 else u, .max = if (big) 0.85 else 0.58, .strength = if (big) 1 else 0.72 };
+        s.n_flashes += 1;
+    }
+
+    fn busy(s: *const Snow) bool {
+        return s.n_puffs > 0 or s.n_flashes > 0;
+    }
+
+    /// Moves it all on to `now`, over a card `w` points wide.
+    fn step(s: *Snow, w: f32, now: f64) void {
+        if (!s.started) {
+            for (&s.flakes) |*f| f.* = s.flake(w, true);
+            s.started = true;
+            s.last = now;
+        }
+        const dt: f32 = @floatCast(std.math.clamp(now - s.last, 0.004, 0.05));
+        s.last = now;
+        const t_: f32 = @floatCast(@mod(now, 1000));
+        const left = corner + 2;
+        const right = w - corner - 2;
+        for (&s.flakes) |*f| {
+            f.y += f.vy * dt;
+            f.x += (f.vx + @sin(t_ * 0.95 + f.phase) * f.sway) * dt;
+            if (f.y > snow_h - 2 or f.x < left or f.x > right) f.* = s.flake(w, false);
+        }
+        var i: usize = 0;
+        while (i < s.n_puffs) {
+            const p = &s.puffs[i];
+            p.life += dt;
+            p.vy += 112 * dt;
+            p.vx *= std.math.pow(f32, 0.28, dt);
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            if (p.life >= p.max or p.y > snow_h + 1 or p.x < corner + 8 or p.x > w - corner - 8) {
+                s.puffs[i] = s.puffs[s.n_puffs - 1];
+                s.n_puffs -= 1;
+            } else i += 1;
+        }
+        i = 0;
+        while (i < s.n_flashes) {
+            s.flashes[i].age += dt;
+            if (s.flashes[i].age >= s.flashes[i].max) {
+                std.mem.copyForwards(Flash, s.flashes[i .. s.n_flashes - 1], s.flashes[i + 1 .. s.n_flashes]);
+                s.n_flashes -= 1;
+            } else i += 1;
+        }
+    }
+};
+
+/// Notes the draft, now `len` long, on a card `w` points wide: a key typed
+/// throws a puff where the draft ends; a draft emptied at once, sent, more.
+pub fn typed(s: *Snow, w: f32, len: usize) void {
+    if (len > s.len) s.puff(w, caret(len), false) else if (len == 0 and s.len > 0) s.puff(w, 0.5, true);
+    s.len = len;
+}
+
+/// Where along the drift the draft's end is, near enough.
+fn caret(len: usize) f32 {
+    return std.math.clamp(0.06 + @as(f32, @floatFromInt(len)) * 0.0075, 0.06, 0.94);
+}
+
+/// A soft round light: `color` at `alpha` at its middle, gone at `r`.
+fn glow(p: *ui.Painter, x: f32, y: f32, r: f32, color: ui.Color, alpha: f32) void {
+    p.fillCircle(x, y, r, .{ .radial = .{ .center = .{ x, y }, .radius = r, .stops = &.{
+        .{ .offset = 0, .color = color.alpha(alpha) },
+        .{ .offset = 0.28, .color = color.alpha(alpha * 0.42) },
+        .{ .offset = 0.62, .color = color.alpha(alpha * 0.1) },
+        .{ .offset = 1, .color = color.alpha(0) },
+    } } });
+}
+
+/// A light flattened along the drift, `rx` wide and `ry` tall, at `x` on its foot.
+fn ellipse(p: *ui.Painter, x: f32, foot: f32, rx: f32, ry: f32, inner: ui.Color, outer: ui.Color, a_in: f32, a_out: f32) void {
+    const k = ry / rx;
+    var path = p.path();
+    path.ellipse(x, foot, rx, ry);
+    p.fill(&path, .{ .radial = .{ .center = .{ x, foot }, .radius = rx, .stops = &.{
+        .{ .offset = 0, .color = inner.alpha(a_in) },
+        .{ .offset = 0.45, .color = outer.alpha(a_out) },
+        .{ .offset = 1, .color = outer.alpha(0) },
+    }, .transform = .{ .d = k, .f = foot * (1 - k) } } });
+}
+
+const Frozen = struct { w: f32, h: f32, dark: bool };
+
+/// What stays still: the light behind the drift, the drift, the frost.
+fn drawFrozen(f: Frozen, p: *ui.Painter) void {
+    const foot = snow_h;
+    const left = corner + 2;
+    const right = f.w - corner - 2;
+    const span = @max(40, right - left);
+    const whiten: f32 = if (f.dark) 0.32 else 0.12;
+    // The light behind, in three colours along the edge.
+    p.save();
+    p.clipRect(.{ .x = corner, .y = 0, .w = f.w - 2 * corner, .h = foot });
+    for ([_][2]f32{ .{ 0.24, 0.22 }, .{ 0.5, 0.3 }, .{ 0.76, 0.22 } }, [_]ui.Color{ purple, pink, blush }) |at, hue| {
+        const x = left + at[0] * span;
+        const rx = @min(span * at[1], @max(16, @min(x - corner, f.w - corner - x)));
+        ellipse(p, x, foot - 1, rx, @min(28, snow_h - 16), hue, hue, if (f.dark) 0.15 else 0.11, if (f.dark) 0.05 else 0.04);
+    }
+    p.restore();
+    // The drift, near white, tinted along it.
+    const n: usize = 112;
+    var body = p.path();
+    var crest = p.path();
+    for (0..n + 1) |k| {
+        const u = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(n));
+        const x = left + u * span;
+        const y = foot - drift_h * drift(u);
+        if (k == 0) body.moveTo(x, y) else body.lineTo(x, y);
+        if (k == 0) crest.moveTo(x, y + 0.55) else crest.lineTo(x, y + 0.55);
+    }
+    body.lineTo(right, foot + 0.5);
+    body.lineTo(left, foot + 0.5);
+    body.close();
+    const a: f32 = if (f.dark) 0.88 else 0.78;
+    const tint = [3]ui.Color{ purple.mix(.white, whiten), pink.mix(.white, whiten + 0.04), blush.mix(.white, whiten + 0.1) };
+    p.fill(&body, .{ .linear = .{ .from = .{ left, 0 }, .to = .{ right, 0 }, .stops = &.{
+        .{ .offset = 0, .color = tint[0].alpha(0) },
+        .{ .offset = 0.06, .color = tint[0].alpha(a * 0.6) },
+        .{ .offset = 0.16, .color = tint[0].alpha(a) },
+        .{ .offset = 0.5, .color = tint[1].alpha(a) },
+        .{ .offset = 0.84, .color = tint[2].alpha(a) },
+        .{ .offset = 0.94, .color = tint[2].alpha(a * 0.6) },
+        .{ .offset = 1, .color = tint[2].alpha(0) },
+    } } });
+    const lit = [3]ui.Color{ purple.mix(.white, 0.58), pink.mix(.white, 0.64), blush.mix(.white, 0.68) };
+    p.stroke(&crest, .{ .linear = .{ .from = .{ left, 0 }, .to = .{ right, 0 }, .stops = &.{
+        .{ .offset = 0, .color = lit[0].alpha(0) },
+        .{ .offset = 0.14, .color = lit[0].alpha(0.86) },
+        .{ .offset = 0.5, .color = lit[1].alpha(0.9) },
+        .{ .offset = 0.86, .color = lit[2].alpha(0.86) },
+        .{ .offset = 1, .color = lit[2].alpha(0) },
+    } } }, .{ .width = 1.25, .cap = .round });
+    // Frost in the card's two top corners: a light, needles, crumbs.
+    var card = p.path();
+    card.roundRect(1, foot + 1, f.w - 2, f.h - foot - 2, corner - 1, corner - 1);
+    p.save();
+    p.clip(&card, .nonzero);
+    const k: f32 = if (f.dark) 1 else 0.62;
+    var seed: u32 = 918273;
+    for ([_]f32{ -1, 1 }) |side| {
+        const x0 = if (side < 0) @as(f32, 3) else f.w - 3;
+        const inward = -side;
+        const hue = if (side < 0) purple else blush;
+        glow(p, x0 + inward, foot + 2, @min(48, (f.h - foot) * 0.58), hue.mix(.white, 0.42), 0.14 * k);
+        const needle = hue.mix(.white, 0.52);
+        for (0..9) |_| {
+            const d = std.math.pow(f32, rand(&seed), 1.35);
+            const x = x0 + inward * d * 18;
+            const y = foot + 2 + (1 - d * 0.4) * rand(&seed) * @min(30, (f.h - foot) * 0.42);
+            const len = 6 + rand(&seed) * 14;
+            const ang = (if (inward > 0) @as(f32, 0.42) else std.math.pi - 0.42) + (rand(&seed) - 0.5) * 1.15;
+            const x1 = x + @cos(ang) * len;
+            const y1 = y + @sin(ang) * len;
+            const al = (0.07 + rand(&seed) * 0.09) * (1 - d * 0.45) * k;
+            p.line(x, y, x1, y1, 0.5 + rand(&seed) * 0.4, needle.alpha(al));
+            if (len > 12) {
+                const mx = x + (x1 - x) * 0.55;
+                const my = y + (y1 - y) * 0.55;
+                const b = ang + @as(f32, if (rand(&seed) < 0.5) 0.55 else -0.55);
+                p.line(mx, my, mx + @cos(b) * len * 0.42, my + @sin(b) * len * 0.42, 0.45, needle.alpha(al * 0.72));
+            }
+        }
+        const crumb = hue.mix(.white, 0.65);
+        for (0..14) |_| {
+            const d = std.math.pow(f32, rand(&seed), 1.6) * 34;
+            const ang = if (inward > 0) rand(&seed) * std.math.pi * 0.48 else std.math.pi - rand(&seed) * std.math.pi * 0.48;
+            p.fillCircle(x0 + @cos(ang) * d, foot + 2 + @sin(ang) * d * 0.9, 0.45 + rand(&seed) * 0.65, .color(crumb.alpha((0.06 + rand(&seed) * 0.1) * (1 - d / 38) * k)));
+        }
+    }
+    p.restore();
+}
+
+const Falling = struct { s: *const Snow, w: f32, dark: bool };
+
+/// What moves: flashes over the drift, flakes falling, puffs flying.
+fn drawFalling(f: Falling, p: *ui.Painter) void {
+    const s = f.s;
+    const foot = snow_h;
+    const left = corner + 2;
+    const right = f.w - corner - 2;
+    const span = @max(40, right - left);
+    p.save();
+    p.clipRect(.{ .x = corner, .y = 0, .w = f.w - 2 * corner, .h = foot });
+    for (s.flashes[0..s.n_flashes]) |fl| {
+        const t_ = fl.age / fl.max;
+        const strength = @sin(t_ * std.math.pi) * fl.strength;
+        const u = std.math.clamp(fl.u, 0.04, 0.96);
+        const fade = @min(1, @min(u / 0.14, (1 - u) / 0.14));
+        const x = left + u * span;
+        const rx = @min(@max(24, span * (0.045 + t_ * 0.18)), @max(12, @min(x - corner, f.w - corner - x)));
+        const hue = hueAt(u);
+        ellipse(p, x, foot - 1, rx, @min(32, rx * 0.62), hue.mix(.white, 0.55), hue, @as(f32, if (f.dark) 0.56 else 0.44) * strength * fade, @as(f32, if (f.dark) 0.24 else 0.18) * strength * fade);
+    }
+    p.restore();
+    for (s.flakes) |fl| {
+        const in_ = std.math.clamp((fl.y - 2) / 18, 0, 1);
+        const out = std.math.clamp((foot - 2 - fl.y) / 12, 0, 1);
+        const sides = std.math.clamp(@min(fl.x - left, right - fl.x) / 44, 0, 1);
+        const a = in_ * in_ * (3 - 2 * in_) * out * sides * (0.46 + 0.44 * fl.depth) * @as(f32, if (f.dark) 0.9 else 0.76);
+        if (a <= 0.015) continue;
+        const tint = hueAt(fl.u).mix(.white, if (f.dark) 0.38 else 0.16);
+        glow(p, fl.x, fl.y, fl.r * 2.1, tint.mix(.white, 0.3), 0.42 * a * 0.55);
+        p.fillCircle(fl.x, fl.y, fl.r, .color(tint.alpha(a)));
+    }
+    for (s.puffs[0..s.n_puffs]) |pf| {
+        const t_ = pf.life / pf.max;
+        const life = if (t_ < 0.12) t_ / 0.12 else std.math.pow(f32, 1 - (t_ - 0.12) / 0.88, 1.35);
+        const sides = std.math.clamp(@min(pf.x - (corner + 8), f.w - corner - 8 - pf.x) / 40, 0, 1);
+        const rise = std.math.clamp((pf.y - 4) / 16, 0, 1);
+        const a = life * sides * rise * @as(f32, if (f.dark) 0.96 else 0.84);
+        if (a <= 0.015) continue;
+        const tint = hueAt(pf.u).mix(.white, if (f.dark) 0.28 else 0.1);
+        const r = pf.r * (0.85 + 0.22 * (1 - t_));
+        glow(p, pf.x, pf.y, r * 2.4, tint.mix(.white, 0.3), 0.42 * a * 0.72);
+        p.fillCircle(pf.x, pf.y, r, .color(ui.Color.white.mix(tint, if (f.dark) 0 else 0.6).alpha(a)));
+        if (pf.star and life > 0.28) {
+            const arm = r * 2.2;
+            const c = tint.mix(.white, 0.55).alpha(a * 0.78);
+            p.line(pf.x - arm, pf.y, pf.x + arm, pf.y, 0.68, c);
+            p.line(pf.x, pf.y - arm, pf.x, pf.y + arm, 0.68, c);
+        }
     }
 }
 
-/// The band over the composer, `width` points wide: still when nothing
-/// happens, drifting while the agent works, swelling as keys are typed.
-pub fn waves(c: *ui.Context, w: *const Waves, width: f32, working: bool) void {
-    const e = energy(w, c.time);
-    const moving = working or e > 0;
-    // Still, it keeps the time it stopped at: the same picture, not drawn again.
-    const time: f32 = if (moving) @floatCast(@mod(c.time, 1000)) else 0;
-    if (moving) tick(c);
-    _ = ui.canvas(c, .{ .w = width, .h = 30 }, .{}, Band{ .time = time, .e = e, .working = working }, drawBand);
+/// The snow over and on a card `w` by `h` points: put it after the card,
+/// in a box placed `snow_h` above the card's top, as wide as it. It holds
+/// still, asking for no frames, unless `moving` (the window in front).
+pub fn snow(c: *ui.Context, s: *Snow, w: f32, h: f32, moving: bool) void {
+    if (w < 80 or h < 20) return;
+    if (moving) {
+        s.step(w, c.time);
+        c.frameIn(if (s.busy()) 1.0 / 40.0 else 1.0 / 24.0);
+    } else s.last = c.time;
+    const box = ui.div(c).w(w).h(snow_h + h);
+    defer box.end();
+    _ = ui.canvas(c, .{ .w = w, .h = snow_h + h }, .{}, Frozen{ .w = w, .h = snow_h + h, .dark = t.is_dark }, drawFrozen);
+    const over = ui.div(c).absolute().offset(0, 0).w(w).h(snow_h);
+    _ = ui.canvas(c, .{ .w = w, .h = snow_h }, .{}, Falling{ .s = s, .w = w, .dark = t.is_dark }, drawFalling);
+    over.end();
 }
 
-/// Notes a key typed in the draft, now `len` long.
-pub fn typed(w: *Waves, c: *ui.Context, len: usize) void {
-    if (len > w.len) w.kick = c.time;
-    w.len = len;
-}
-
-test "a key typed swells the band, gone in most of a second; a draft sent does not" {
-    var w: Waves = .{};
-    var c: ui.Context = undefined;
-    c.time = 10;
-    typed(&w, &c, 1);
-    try std.testing.expectEqual(@as(f32, 1), energy(&w, 10));
-    try std.testing.expect(energy(&w, 10.5) > 0 and energy(&w, 10.5) < 1);
-    try std.testing.expectEqual(@as(f32, 0), energy(&w, 11));
-    // Sent: the draft is cleared, and nothing swells.
-    c.time = 20;
-    typed(&w, &c, 0);
-    try std.testing.expectEqual(@as(f32, 0), energy(&w, 20));
+test "a key throws a puff of snow, a draft sent more, and they settle" {
+    var s: Snow = .{};
+    s.step(600, 1);
+    try std.testing.expect(!s.busy());
+    typed(&s, 600, 1);
+    try std.testing.expectEqual(@as(usize, 6), s.n_puffs);
+    try std.testing.expect(s.busy());
+    // Emptied at once, as a draft sent: a bigger puff, from the middle.
+    typed(&s, 600, 0);
+    try std.testing.expectEqual(@as(usize, 6 + 18), s.n_puffs);
+    var now: f64 = 1;
+    while (now < 3) : (now += 0.04) s.step(600, now);
+    try std.testing.expect(!s.busy());
+    // The flakes stay over the card, inside its corners.
+    for (s.flakes) |f| try std.testing.expect(f.x >= corner and f.x <= 600 - corner and f.y <= snow_h);
 }

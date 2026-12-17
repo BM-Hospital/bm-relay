@@ -45,7 +45,19 @@ fn choices(a: *App, c: *ui.Context) void {
     {
         const r = rows.row(c);
         defer r.end();
-        rows.rowText(c, "Motion", "A ring turns round a folder while it works; waves over the composer swell as you type");
+        rows.rowText(c, "Snow", "Snow falls over the composer and settles on it; typing throws a puff");
+        const on = a.store.data.snow;
+        if (segmented(c, &.{ "On", "Off" }, if (on) 0 else 1)) |i| if ((i == 0) != on) {
+            a.store.data.snow = i == 0;
+            a.store.save();
+            a.redraw();
+        };
+    }
+    rows.sep(c, 16);
+    {
+        const r = rows.row(c);
+        defer r.end();
+        rows.rowText(c, "Working ring", "A ring turns round a folder's mark while one of its sessions works");
         const on = a.store.data.motion;
         if (segmented(c, &.{ "On", "Off" }, if (on) 0 else 1)) |i| if ((i == 0) != on) {
             a.store.data.motion = i == 0;
