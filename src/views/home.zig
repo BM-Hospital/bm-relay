@@ -287,7 +287,7 @@ fn archivedRow(c: *ui.Context, rec: *const store_mod.Saved, title: []const u8, a
 /// A session waiting on an approval, answerable from Home.
 fn approvalCard(a: *App, c: *ui.Context, w: *Workspace, s: *Session, p: *state.Pending) void {
     c.keyed(p);
-    const card = ui.div(c).row().wFull().gap(10).pl(10).pr(12).py(12).itemsCenter().rounded(12).bg(t.gray_100).border(t.alpha_300).control();
+    const card = ui.div(c).row().wFull().gap(10).pl(10).pr(12).py(12).itemsCenter().rounded(12).bg(t.gray_100).border(t.alpha_300).hover(t.alpha_200).control();
     {
         const m = markBox(c);
         defer m.end();

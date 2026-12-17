@@ -7,6 +7,7 @@ const thread = @import("thread.zig");
 const state = @import("../app/state.zig");
 const ct = @import("changes_test.zig");
 const App = @import("../app/app.zig").App;
+const pins = @import("../app/pins.zig");
 
 const TH = struct {
     a: *App,
@@ -256,4 +257,92 @@ test "a reader scrolled up stays there as the agent writes, and another session 
     for (0..4) |_| tester.frame();
     try std.testing.expectEqual(@as(?u64, null), a.to_end);
     try std.testing.expect(tester.ctx.scroll_limit.get(list).? - tester.ctx.scroll.get(list).? < 1);
+}
+
+test "a pinned answer is listed at the top, and picking it scrolls to it" {
+    const gpa = std.testing.allocator;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.data.mute = true;
+    const s = state.Session.create(gpa, 1, "x");
+    defer s.destroy();
+    s.id = try gpa.dupe(u8, "sess-1");
+    a.store.putSession(.{ .id = "sess-1", .agent = "claude", .cwd = "/tmp" });
+    const answer = "## Done\n\nI changed the report.\n\n- one\n- two\n- three\n- four\n";
+    for (0..40) |i| {
+        s.thread.apply(.{ .user_text = if (i == 5) "rename the export button" else "and the tests" }, 0);
+        s.thread.apply(.{ .text = answer }, 0);
+    }
+    s.thread.settle(1);
+    var h: TH = .{ .a = a, .s = s };
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&h, TH.view), .{ .width = 900, .height = 600, .theme = t.theme(), .dark = true });
+    defer tester.deinit();
+    for (0..4) |_| tester.frame();
+    // Nothing pinned: no button.
+    try std.testing.expect(!tester.containsText("Session start"));
+    pins.toggle(a, s, 5);
+    try std.testing.expect(pins.has(a, s, 5));
+    try std.testing.expectEqualStrings("rename the export button", a.store.session("sess-1").?.pins[0].label);
+    for (0..3) |_| tester.frame();
+    // At the end, turn 5 is far above.
+    try std.testing.expect(!tester.containsText("rename the export button"));
+    try tester.clickText("1");
+    for (0..2) |_| tester.frame();
+    try std.testing.expect(tester.containsText("Session start"));
+    const item = tester.findText("rename the export button").?;
+    tester.click(item.x + item.w / 2, item.y + item.h / 2);
+    for (0..4) |_| tester.frame();
+    // The menu shut; the turn itself in view, and it stays as frames go.
+    try std.testing.expect(!tester.containsText("Session start"));
+    try std.testing.expect(tester.containsText("rename the export button"));
+    tester.advance(1);
+    for (0..4) |_| tester.frame();
+    try std.testing.expect(tester.containsText("rename the export button"));
+    // Unpinned: the button goes.
+    pins.toggle(a, s, 5);
+    try std.testing.expectEqual(@as(usize, 0), pins.list(a, s).len);
+}
+
+const HeaderView = struct {
+    a: *App,
+    fn view(h: *HeaderView, c: *ui.Context) void {
+        ui.themes.apply(c, t.theme());
+        const col = ui.div(c).column().sizeFull().bg(t.background_100);
+        defer col.end();
+        @import("shell.zig").header(h.a, c);
+    }
+};
+
+test "the header shows the branch's pull request, and none without one" {
+    const gpa = std.testing.allocator;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.data.mute = true;
+    const w = a.workspaces.items[0];
+    const s = state.Session.create(gpa, 1, "x");
+    try w.sessions.append(gpa, s);
+    s.thread.apply(.{ .user_text = "fix it" }, 0);
+    s.thread.apply(.{ .text = "done" }, 0);
+    s.thread.settle(1);
+    a.active = s;
+    defer a.active = null;
+    w.setBranch(try gpa.dupe(u8, "fix/popup"));
+    var h: HeaderView = .{ .a = a };
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&h, HeaderView.view), .{ .width = 900, .height = 120, .theme = t.theme(), .dark = true });
+    defer tester.deinit();
+    tester.frame();
+    try std.testing.expect(!tester.containsText("#42"));
+    w.setPr(.{ .number = 42, .url = try gpa.dupe(u8, "https://github.com/o/r/pull/42"), .state = .open }, try gpa.dupe(u8, "fix/popup"));
+    tester.frame();
+    try std.testing.expect(tester.containsText("#42"));
+    // Another branch checked out: that pull request is not its.
+    w.setBranch(try gpa.dupe(u8, "main"));
+    tester.frame();
+    try std.testing.expect(!tester.containsText("#42"));
 }

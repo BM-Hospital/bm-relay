@@ -31,6 +31,10 @@ pub const Palette = struct {
     alpha_200: C,
     alpha_300: C,
     alpha_400: C,
+    /// The lines that set the window's parts apart: the header's, the
+    /// panels' and cards' borders. Stronger in dark, where a faint white
+    /// line on black all but goes.
+    line: C,
     amber_700: C,
     amber_900: C,
     red_700: C,
@@ -64,6 +68,7 @@ pub const dark: Palette = .{
     .alpha_200 = whiteA(0x17),
     .alpha_300 = whiteA(0x21),
     .alpha_400 = whiteA(0x24),
+    .line = whiteA(0x33),
     .amber_700 = .hex(0xffae24),
     .amber_900 = .hex(0xf2a00d),
     .red_700 = .hex(0xe5484d),
@@ -97,6 +102,7 @@ pub const light: Palette = .{
     .alpha_200 = black(0x12),
     .alpha_300 = black(0x1a),
     .alpha_400 = black(0x24),
+    .line = black(0x1c),
     .amber_700 = .hex(0xf5a524),
     .amber_900 = .hex(0xad5700),
     .red_700 = .hex(0xe5484d),
@@ -165,6 +171,7 @@ pub var alpha_100: C = dark.alpha_100;
 pub var alpha_200: C = dark.alpha_200;
 pub var alpha_300: C = dark.alpha_300;
 pub var alpha_400: C = dark.alpha_400;
+pub var line: C = dark.line;
 pub var amber_700: C = dark.amber_700;
 pub var amber_900: C = dark.amber_900;
 pub var red_700: C = dark.red_700;

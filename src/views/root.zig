@@ -12,6 +12,7 @@ const home = @import("home.zig");
 const thread = @import("thread.zig");
 const composer = @import("composer.zig");
 const changes = @import("changes.zig");
+const agents = @import("agents.zig");
 const palette = @import("palette.zig");
 const dialogs = @import("dialogs.zig");
 const settings = @import("settings/settings.zig");
@@ -60,11 +61,13 @@ fn escapeStops(a: *App, c: *ui.Context) void {
 }
 
 fn panel(c: *ui.Context) ui.Div {
-    return ui.div(c).column().grow().hFull().rounded(12).clip().bg(t.background_100).border(t.alpha_200).shadow(t.shadow_panel);
+    return ui.div(c).column().grow().hFull().rounded(12).clip().bg(t.background_100).border(t.line).shadow(t.shadow_panel);
 }
 
 fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {
-    ui.row(c, .{ .grow = 1, .width = .fill, .height = .fill, .padding = pad, .gap = 8 });
+    // No gap of the row's own: what stands between panels is 8 points,
+    // the changes panel's handle being that room.
+    ui.row(c, .{ .grow = 1, .width = .fill, .height = .fill, .padding = pad });
     defer ui.end(c);
     {
         const main = panel(c);
@@ -74,18 +77,21 @@ fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {
     }
     if (a.page != .session) return;
     if (a.beside) |b| {
+        ui.div(c).w(8).end();
         const side = panel(c);
         defer side.end();
         thread.beside(a, c, b);
     }
-    if (a.changes != null) {
+    const watched = agents.target(a) != null;
+    if (a.watch != null and !watched) a.watch = null;
+    if (watched or a.changes != null) {
         resizeHandle(a, c);
         // The session keeps room for its composer.
         const room = c.size.w - (if (a.sidebar_open) a.sidebarWidth() else 0) - 16 - 560;
         const width = std.math.clamp(@min(a.changes_width, room), 320, 960);
-        const p = ui.div(c).column().w(width).hFull().rounded(12).clip().bg(t.background_100).border(t.alpha_200).shadow(t.shadow_panel);
+        const p = ui.div(c).column().w(width).hFull().rounded(12).clip().bg(t.background_100).border(t.line).shadow(t.shadow_panel);
         defer p.end();
-        changes.draw(a, c);
+        if (watched) agents.draw(a, c) else changes.draw(a, c);
     }
 }
 
@@ -98,6 +104,8 @@ fn sidebarHandle(a: *App, c: *ui.Context) void {
     const it = h.interaction();
     // A line shows where to take it.
     ui.div(c).w(if (it.hovered or it.pressed) 2 else 0).hFull().rounded(1).bg(t.accent.alpha(0.7)).end();
+    // The header's line, on from the sidebar's to the panel's.
+    ui.div(c).absolute().offset(0, 8 + shell.header_h).w(handle_w).h(1).bg(t.line).end();
     h.end();
     if (it.hovered or it.pressed) c.cursor = .resize_left_right;
     if (it.double_clicked) {
@@ -117,7 +125,7 @@ fn sidebarHandle(a: *App, c: *ui.Context) void {
 
 /// The edge of the changes panel, dragged to widen it.
 fn resizeHandle(a: *App, c: *ui.Context) void {
-    const h = ui.div(c).w(6).hFull().control();
+    const h = ui.div(c).w(8).hFull().control();
     h.end();
     const it = h.interaction();
     if (it.hovered or it.pressed) c.cursor = .resize_left_right;

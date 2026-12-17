@@ -129,8 +129,9 @@ pub fn switchOn(c: *ui.Context, on: bool) bool {
     return press(s);
 }
 
+/// Work under way, in blue: the turn, a step, a session starting.
 pub fn spinner(c: *ui.Context, size: f32) void {
-    ui.spinner(c, .{ .size = size, .color = t.gray_1000 });
+    ui.spinner(c, .{ .size = size, .color = t.blue_900 });
 }
 
 pub fn spinnerIn(c: *ui.Context, size: f32, color: ui.Color) void {

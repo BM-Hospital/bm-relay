@@ -364,3 +364,104 @@ test "a command's output comes in pieces from an agent told the client takes the
     jobs.drain(io, 10);
     flush();
 }
+
+fn steeredIn(s: *state.Session) bool {
+    return s.thread.turns.items.len == 2 and s.steering.items.len == 0;
+}
+
+fn restarted(s: *state.Session) bool {
+    return s.thread.turns.items.len == 2 and s.permission != null;
+}
+
+/// A session on the mock agent, open: as Claude Code's adapter when
+/// `claude`, which takes prompts into the running turn.
+fn steeringSession(a: *App, dir_path: []const u8, mock: []const u8, claude: bool) !*state.Session {
+    if (claude)
+        a.store.setAgents(&.{.{ .id = "mock", .name = "Mock", .command = &.{ "node", mock, "claude-agent-acp" } }})
+    else
+        a.store.setAgents(&.{.{ .id = "mock", .name = "Mock", .command = &.{ "node", mock } }});
+    a.store.data.mute = true;
+    const ws = a.workspaces.items[0];
+    gpa.free(ws.path);
+    ws.path = try gpa.dupe(u8, dir_path);
+    ws.name = std.fs.path.basename(ws.path);
+    const s = state.Session.create(gpa, 1, "mock");
+    try ws.sessions.append(gpa, s);
+    a.active = s;
+    agent.connect(a, s, ws, .new);
+    if (s.conn == null) return error.SkipZigTest; // no node
+    try untilOpen(s);
+    return s;
+}
+
+test "a queued prompt sent now joins the running turn where the agent steers" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir_path = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir_path);
+    const mock = try std.Io.Dir.cwd().realPathFileAlloc(io, "tools/mock-acp.mjs", gpa);
+    defer gpa.free(mock);
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    const s = try steeringSession(a, dir_path, mock, true);
+    try std.testing.expect(s.caps.steers);
+    try std.testing.expect(turns.submit(a, "check the status"));
+    try until(s, asks);
+    // Sent while the turn runs: queued, then sent now, into the turn.
+    try std.testing.expect(turns.submit(a, "keep the old name"));
+    try std.testing.expectEqual(@as(usize, 1), s.queue.items.len);
+    turns.sendNow(a, s, 0);
+    try std.testing.expectEqual(@as(usize, 0), s.queue.items.len);
+    try until(s, steeredIn);
+    try std.testing.expectEqualStrings("keep the old name", s.thread.turns.items[1].prompt.items);
+    // The turn goes on, not stopped, and its answer takes the steer in.
+    agent.answerPermission(a, s, "allow_once");
+    try until(s, answered);
+    try std.testing.expectEqual(@as(usize, 2), s.thread.turns.items.len);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const answer = s.thread.turns.items[1].answer(arena.allocator());
+    try std.testing.expect(std.mem.indexOf(u8, answer, "Steered: keep the old name") != null);
+    if (s.conn) |c| c.stop();
+    s.conn = null;
+    rpc.settle(io, 5000);
+    jobs.drain(io, 10);
+    flush();
+}
+
+test "a queued prompt sent now stops the turn and goes where the agent cannot steer" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir_path = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir_path);
+    const mock = try std.Io.Dir.cwd().realPathFileAlloc(io, "tools/mock-acp.mjs", gpa);
+    defer gpa.free(mock);
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    const s = try steeringSession(a, dir_path, mock, false);
+    try std.testing.expect(!s.caps.steers);
+    try std.testing.expect(turns.submit(a, "check the status"));
+    try until(s, asks);
+    try std.testing.expect(turns.submit(a, "do the other thing first"));
+    turns.sendNow(a, s, 0);
+    // Stopped, then the prompt went as a turn of its own.
+    try until(s, restarted);
+    try std.testing.expect(s.thread.turns.items[0].stop != null);
+    try std.testing.expectEqualStrings("do the other thing first", s.thread.turns.items[1].prompt.items);
+    try std.testing.expect(!s.send_after_stop);
+    agent.answerPermission(a, s, "allow_once");
+    try until(s, answered);
+    if (s.conn) |c| c.stop();
+    s.conn = null;
+    rpc.settle(io, 5000);
+    jobs.drain(io, 10);
+    flush();
+}

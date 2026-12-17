@@ -73,16 +73,21 @@ fn toggleSidebar(a: *App, c: *ui.Context) void {
 // The sidebar.
 
 pub fn sidebar(a: *App, c: *ui.Context) void {
-    const col = ui.div(c).column().wFull().hFull().px(8).pb(8);
-    defer col.end();
+    const outer = ui.div(c).column().wFull().hFull();
+    defer outer.end();
     {
-        const top = ui.div(c).row().wFull().h(48).pl(8).pr(4).gap(8).itemsCenter();
+        // As tall as the panel's top margin and its header: the lines under
+        // both run on as one, across the window.
+        const top = ui.div(c).row().wFull().h(8 + header_h).pl(16).pr(12).gap(8).itemsCenter();
         defer top.end();
         k.logo(c, 20);
         ui.text(c, "BM Relay", .{ .size = 14, .weight = .semibold });
         ui.spacer(c);
         toggleSidebar(a, c);
     }
+    rule(c);
+    const col = ui.div(c).column().wFull().grow().h(0).px(8).pt(6).pb(8);
+    defer col.end();
     nav(a, c);
     {
         const list = ui.div(c).column().wFull().grow().h(0).pr(6).scrollY();
@@ -90,6 +95,8 @@ pub fn sidebar(a: *App, c: *ui.Context) void {
         for (a.workspaces.items, 0..) |w, wi| group(a, c, w, wi);
         if (a.workspaces.items.len == 0) noWorkspaces(c) else addFolderRow(a, c);
     }
+    // The account apart from the list: a card of its own.
+    ui.div(c).wFull().h(8).end();
     accountRow(a, c);
 }
 
@@ -144,17 +151,18 @@ fn listedCount(w: *const Workspace) usize {
 /// then its sessions, indented along a guide line.
 fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
     c.keyed(w);
-    const col = ui.div(c).column().wFull().gap(2).pt(if (wi == 0) 16 else 10);
+    // Folders close together: a folded one is its row and a line.
+    const col = ui.div(c).column().wFull().gap(2).pt(if (wi == 0) 10 else 4);
     defer col.end();
     if (wi > 0) {
-        const line = ui.div(c).wFull().px(8).pb(8);
+        const line = ui.div(c).wFull().px(8).pb(4);
         defer line.end();
         k.hairline(c);
     }
     const total = listedCount(w);
     const current = a.folder == wi;
     {
-        const head = ui.div(c).row().wFull().h(34).pl(6).pr(4).gap(8).itemsCenter().rounded(6).control();
+        const head = ui.div(c).row().wFull().h(30).pl(6).pr(4).gap(8).itemsCenter().rounded(6).control();
         const hi = head.interaction();
         _ = head.hover(t.alpha_100);
         if (hi.hovered) c.cursor = .hand;
@@ -190,7 +198,7 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
     const body = ui.div(c).row().wFull().pl(15).pb(2).itemsStretch();
     defer body.end();
     ui.div(c).w(1).bg(t.alpha_300).end();
-    const list = ui.div(c).column().grow().w(0).pl(6).gap(1);
+    const list = ui.div(c).column().grow().w(0).pl(4).gap(1);
     defer list.end();
     var n: usize = 0;
     for (w.sessions.items) |s| {
@@ -256,14 +264,13 @@ fn folderMenu(a: *App, c: *ui.Context, w: *Workspace, wi: usize, target: ui.Inte
 fn sessionRow(a: *App, c: *ui.Context, s: *Session) void {
     c.keyed(s);
     const selected = a.page == .session and a.active == s;
-    const r = ui.div(c).row().wFull().h(30).pl(6).pr(8).gap(8).itemsCenter().rounded(6).control();
+    const r = ui.div(c).row().wFull().h(30).pl(8).pr(8).gap(6).itemsCenter().rounded(6).control();
     const it = r.interaction();
     const menu_open = a.menus.row.isOpen() and a.menus.row.owner == it.id;
     if (selected or menu_open) _ = r.bg(t.alpha_300);
     _ = r.hover(t.alpha_200);
     if (it.hovered) c.cursor = .hand;
-    // The open session: a bar at its start, its name brighter and bolder.
-    ui.div(c).w(3).h(16).rounded(2).bg(if (selected) t.accent else t.accent.alpha(0)).end();
+    // The open session: its row filled, its name brighter and bolder.
     clipped(c, a.label(s), .{ .size = 13, .weight = if (selected) .medium else .regular, .color = if (selected) t.gray_1000 else t.gray_900 });
     {
         const tail = ui.div(c).row().h(20).gap(6).itemsCenter().justifyEnd();
@@ -348,9 +355,8 @@ fn startRename(a: *App, s: *Session) void {
 
 /// Who is using the app, and what the session runs on: opens Settings.
 fn accountRow(a: *App, c: *ui.Context) void {
-    const r = ui.div(c).row().wFull().h(44).px(8).gap(10).itemsCenter().rounded(8).control();
-    if (a.page == .settings) _ = r.bg(t.alpha_200);
-    _ = r.hover(t.alpha_200);
+    const r = ui.div(c).row().wFull().h(48).px(8).gap(10).itemsCenter().rounded(10).bg(t.alpha_100).border(t.line).control();
+    if (a.page == .settings) _ = r.bg(t.alpha_200) else _ = r.hover(t.alpha_200);
     avatar(a, c);
     {
         const col = ui.div(c).column().grow().w(0).clip();
@@ -457,15 +463,25 @@ fn foldersButton(a: *App, c: *ui.Context) void {
 // ---------------------------------------------------------------------------
 // The header.
 
+/// The header's height, in the panel; the sidebar's top matches it.
+pub const header_h = 44;
+
+/// The line under the header, setting it apart from what is below.
+fn rule(c: *ui.Context) void {
+    ui.div(c).wFull().h(1).bg(t.line).end();
+}
+
 fn plainHeader(c: *ui.Context, label: []const u8) void {
-    const bar = ui.div(c).row().wFull().h(44).pl(20).pr(10).gap(8).itemsCenter();
+    defer rule(c);
+    const bar = ui.div(c).row().wFull().h(header_h).pl(20).pr(10).gap(8).itemsCenter();
     defer bar.end();
     clipped(c, label, .{ .size = 13, .color = t.gray_900 });
 }
 
 /// A new session's header: where it starts, and the branch to switch.
 fn newHeader(a: *App, c: *ui.Context, w: *Workspace, label: []const u8) void {
-    const bar = ui.div(c).row().wFull().h(44).pl(20).pr(10).gap(8).itemsCenter();
+    defer rule(c);
+    const bar = ui.div(c).row().wFull().h(header_h).pl(20).pr(10).gap(8).itemsCenter();
     defer bar.end();
     clipped(c, label, .{ .size = 13, .color = t.gray_900 });
     branches.button(a, c, w, .{ .menu = &a.menus.branch, .chars = 32, .height = 28 });
@@ -477,11 +493,13 @@ pub fn header(a: *App, c: *ui.Context) void {
     const s = a.active orelse return plainHeader(c, w.name);
     if (s.isEmpty()) return newHeader(a, c, w, c.print("{s} · New session on {s}", .{ w.name, a.agentName(s.agent) }));
 
-    const bar = ui.div(c).row().wFull().h(44).pl(20).pr(10).gap(8).itemsCenter();
+    defer rule(c);
+    const bar = ui.div(c).row().wFull().h(header_h).pl(20).pr(10).gap(8).itemsCenter();
     defer bar.end();
     ui.text(c, w.name, .{ .size = 13, .color = t.gray_900 });
     k.icon(c, "chevron-right", .{ .size = 12, .color = t.gray_600 });
     clipped(c, a.label(s), .{ .size = 13, .weight = .medium });
+    prButton(c, w);
     branches.button(a, c, w, .{ .menu = &a.menus.branch, .chars = 32, .height = 28 });
     if (a.changes == null) changesToggle(a, c, w);
     const more = ui.div(c).w(28).h(28).center().rounded(6).control();
@@ -496,6 +514,24 @@ pub fn header(a: *App, c: *ui.Context) void {
         defer m.end();
         sessionItems(a, s, m);
     }
+}
+
+/// The branch's pull request on GitHub, by its number, in its state's
+/// colour; pressed, it opens in the browser. None without one.
+fn prButton(c: *ui.Context, w: *Workspace) void {
+    const pr = w.currentPr() orelse return;
+    const icon, const tone, const word = switch (pr.state) {
+        .open => .{ "pull-request", t.green_900, "Open" },
+        .draft => .{ "pull-request-draft", t.gray_900, "Draft" },
+        .merged => .{ "merge", t.purple_900, "Merged" },
+        .closed => .{ "pull-request-closed", t.red_900, "Closed" },
+    };
+    const b = ui.div(c).row().h(28).px(10).gap(6).itemsCenter().rounded(6).border(t.alpha_400).hover(t.alpha_200).control();
+    k.icon(c, icon, .{ .size = 14, .color = tone });
+    ui.text(c, c.print("#{d}", .{pr.number}), .{ .size = 12, .weight = .medium, .color = t.gray_1000 });
+    b.end();
+    ui.tooltip(c, b.interaction(), c.print("{s} pull request #{d} · Open on GitHub", .{ word, pr.number }));
+    if (k.press(b)) _ = @import("myzig").shell.openUrl(pr.url);
 }
 
 fn changesToggle(a: *App, c: *ui.Context, w: *Workspace) void {

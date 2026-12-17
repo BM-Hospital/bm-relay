@@ -449,6 +449,9 @@ pub const Capabilities = struct {
     images: bool = false,
     mcp_http: bool = false,
     mcp_sse: bool = false,
+    /// `_session/steering`: a prompt taken into the turn that runs, at its
+    /// next tool's end (Claude Code's adapter), not after it.
+    steers: bool = false,
     version: []const u8 = "",
     name: []const u8 = "",
     /// The ways to sign in the agent offers, by id and name.
@@ -471,6 +474,8 @@ pub fn parseCapabilities(a: std.mem.Allocator, result: ?Value) Capabilities {
         .images = json.boolean(json.get(caps, "promptCapabilities"), "image"),
         .mcp_http = json.boolean(json.get(caps, "mcpCapabilities"), "http"),
         .mcp_sse = json.boolean(json.get(caps, "mcpCapabilities"), "sse"),
+        // Beside agentCapabilities, in the answer's own `_meta`.
+        .steers = json.boolean(json.get(json.get(result, "_meta"), "steering"), "supported"),
         .version = a.dupe(u8, json.strOr(json.get(result, "agentInfo"), "version", "")) catch "",
         .name = a.dupe(u8, json.strOr(json.get(result, "agentInfo"), "title", json.strOr(json.get(result, "agentInfo"), "name", ""))) catch "",
         .auth = auth.items,

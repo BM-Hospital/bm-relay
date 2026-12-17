@@ -6,6 +6,7 @@ const myzig = @import("myzig");
 const app_mod = @import("app.zig");
 const state = @import("state.zig");
 const agent = @import("agent.zig");
+const github = @import("../host/github.zig");
 const git = @import("../host/git.zig");
 const pickers = @import("../host/pickers.zig");
 const jobs = @import("../host/jobs.zig");
@@ -141,6 +142,7 @@ fn folderDone(j: *FolderJob) void {
     }
     const w = j.w;
     w.setBranch(j.branch);
+    lookUpPr(a, w);
     w.found.deinit();
     w.found = j.arena;
     w.skills = j.skills;
@@ -149,6 +151,53 @@ fn folderDone(j: *FolderJob) void {
         w.setStatus(st);
         tallyTurns(a, w);
     }
+    a.redraw();
+}
+
+/// Looks up the pull request of the branch checked out, off the main
+/// thread: as the branch changes, or two minutes after the last look.
+pub fn lookUpPr(a: *App, w: *Workspace) void {
+    // Tests ask GitHub nothing: they set a pull request themselves.
+    if (@import("builtin").is_test) return;
+    const b = w.branch orelse return;
+    if (w.pr_looking) return;
+    const same = if (w.pr_for) |f| std.mem.eql(u8, f, b) else false;
+    if (same and a.now() - w.pr_at < 120_000) return;
+    const job = a.gpa.create(PrJob) catch return;
+    job.* = .{ .a = a, .w = w, .path = a.gpa.dupe(u8, w.path) catch return a.gpa.destroy(job), .branch = a.gpa.dupe(u8, b) catch {
+        a.gpa.free(job.path);
+        return a.gpa.destroy(job);
+    } };
+    w.pr_looking = true;
+    jobs.spawn(PrJob, job, prWork, prDone);
+}
+
+const PrJob = struct {
+    a: *App,
+    w: *Workspace,
+    path: []u8,
+    branch: []u8,
+    pr: ?github.Pr = null,
+};
+
+fn prWork(j: *PrJob) void {
+    j.pr = github.prFor(j.a.gpa, j.a.io, j.path, j.branch);
+}
+
+fn prDone(j: *PrJob) void {
+    const a = j.a;
+    defer {
+        a.gpa.free(j.path);
+        a.gpa.destroy(j);
+    }
+    if (!alive(a, j.w)) {
+        if (j.pr) |p| p.deinit(a.gpa);
+        a.gpa.free(j.branch);
+        return;
+    }
+    j.w.pr_looking = false;
+    j.w.pr_at = a.now();
+    j.w.setPr(j.pr, j.branch);
     a.redraw();
 }
 

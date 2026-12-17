@@ -44,6 +44,85 @@ pub fn submit(a: *App, text_in: []const u8) bool {
     return true;
 }
 
+/// Sends queued prompt `i` of `s` now, not after the turn: into the turn
+/// that runs where the agent takes that (Claude Code's `_session/steering`,
+/// fx's steer), else stopping the turn and sending it as it ends. With
+/// no turn running, it simply goes.
+pub fn sendNow(a: *App, s: *Session, i: usize) void {
+    if (i >= s.queue.items.len) return;
+    // First in the queue: what goes next, however it goes.
+    const q = s.queue.orderedRemove(i);
+    s.queue.insert(a.gpa, 0, q) catch return q.deinit(a.gpa);
+    if (!s.thread.running()) {
+        _ = sendNext(a, s);
+        return a.redraw();
+    }
+    const plain = q.images.len == 0 and q.text.len > 0 and q.text[0] != '/';
+    if (plain and (s.caps.steers or std.mem.eql(u8, s.agent, "fx"))) {
+        const first = s.queue.orderedRemove(0);
+        defer first.deinit(a.gpa);
+        if (s.caps.steers) steerNow(a, s, first.text) else steer(a, s, first.text);
+        return a.redraw();
+    }
+    s.send_after_stop = true;
+    stopIn(a, s);
+}
+
+/// Whether `s` takes a prompt into the turn that runs, rather than
+/// stopping it first.
+pub fn steers(s: *const Session) bool {
+    return s.caps.steers or std.mem.eql(u8, s.agent, "fx");
+}
+
+/// `_session/steering`, asked to leave an idle session to us: the prompt
+/// joins the running turn, shown as the agent takes it.
+fn steerNow(a: *App, s: *Session, text: []const u8) void {
+    const conn = s.conn orelse return;
+    const id = s.id orelse return;
+    s.steering.append(a.gpa, a.gpa.dupe(u8, text) catch return) catch return;
+    const op = Op.make(a, s);
+    op.text = a.gpa.dupe(u8, text) catch &.{};
+    conn.request("_session/steering", .{
+        .sessionId = id,
+        .prompt = &[_]struct { type: []const u8 = "text", text: []const u8 }{.{ .text = text }},
+        ._meta = .{ .steering = .{ .idleBehavior = "promptRequired" } },
+    }, .{ .ctx = op, .func = steeredNow });
+}
+
+fn steeredNow(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
+    const op: *Op = @ptrCast(@alignCast(ctx.?));
+    defer op.free();
+    const a = op.a;
+    const s = a.byKey(op.key) orelse return;
+    if (s.conn != conn) return;
+    for (s.steering.items, 0..) |x, i| if (std.mem.eql(u8, x, op.text)) {
+        a.gpa.free(s.steering.orderedRemove(i));
+        break;
+    };
+    defer a.redraw();
+    const outcome = switch (reply) {
+        .gone => return,
+        .err => |e| {
+            // Not lost: back at the queue's head, to go after the turn.
+            s.queue.insert(a.gpa, 0, .{ .text = a.gpa.dupe(u8, op.text) catch return, .images = &.{} }) catch {};
+            a.failToast(a.print("Could not send it now: {s}", .{firstLine(e)}));
+            return;
+        },
+        .ok => |v| json.strOr(v, "outcome", "injected"),
+    };
+    // The turn had just ended: a turn of its own.
+    if (std.mem.eql(u8, outcome, "promptRequired")) {
+        if (s.thread.running()) {
+            s.queue.insert(a.gpa, 0, .{ .text = a.gpa.dupe(u8, op.text) catch return, .images = &.{} }) catch {};
+        } else _ = startTurn(a, s, op.text, &.{});
+        return;
+    }
+    // Taken into the turn: the agent echoes none of it, so it shows here,
+    // a turn of its own after the work so far.
+    s.thread.apply(.{ .user_text = op.text }, a.now());
+    a.to_end = s.key;
+}
+
 pub fn sendNext(a: *App, s: *Session) bool {
     if (s.queue.items.len == 0) return false;
     const q = s.queue.orderedRemove(0);
@@ -269,7 +348,10 @@ fn prompted(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
     s.clearPermission();
     if (a.workspaceOf(s)) |ws| sessions.refreshStatus(a, ws);
     snapshot(a, s, true);
-    if (finished) _ = sendNext(a, s);
+    if (finished or s.send_after_stop) {
+        s.send_after_stop = false;
+        _ = sendNext(a, s);
+    }
     if (a.changes != null) @import("../views/changes.zig").refresh(a);
     a.redraw();
 }
@@ -303,6 +385,7 @@ pub const stop_wait: i64 = 8000;
 /// screen while it does.
 pub fn forceStop(a: *App, s: *Session) void {
     s.stopping = null;
+    s.send_after_stop = false;
     s.clearPermission();
     s.thread.stopCalls();
     s.thread.finish(.{ .stop = "cancelled" }, a.now());

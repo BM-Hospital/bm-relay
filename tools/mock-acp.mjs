@@ -19,6 +19,9 @@ let nextId = 1000;
 let cancelled = false;
 // The client takes a command's output in pieces (`_meta.terminal_output_delta`).
 let termDelta = false;
+// Run as Claude Code's adapter ("claude-agent-acp" among its arguments): it
+// takes prompts into the running turn (`_session/steering`).
+const steers = process.argv.includes('claude-agent-acp');
 
 // MOCK_MANY: a router's hundreds of models ("openrouter/<company>/<model>"),
 // as OpenCode offers them.
@@ -64,6 +67,8 @@ async function stream(sessionId, kind, text) {
 async function prompt(id, { sessionId, prompt }) {
   const s = sessions.get(sessionId);
   cancelled = false;
+  s.running = true;
+  s.steered = [];
   const said = prompt.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   if (!s.title) {
     s.title = said.split('\n')[0].slice(0, 40) || 'Images';
@@ -152,6 +157,8 @@ async function prompt(id, { sessionId, prompt }) {
   ] });
   if (/subagent/i.test(said)) await subagent(sessionId, s);
   if (/spawn/i.test(said) && clientSubagents) await spawned(sessionId, s);
+  // What it was steered with on the way, taken at a tool's end.
+  for (const t of s.steered) await stream(sessionId, 'agent_message_chunk', `Steered: ${t}\n\n`);
   await stream(sessionId, 'agent_message_chunk',
     `Done. I added your note to **MOCK_NOTES.md**:\n\n\`\`\`md\n- ${said.split('\n')[0]}\n\`\`\`\n\n| Step | Result |\n|---|---|\n| Read | 2 files |\n| Ran | \`git status\` |\n| Edited | 1 file |\n`);
   if (/picture/i.test(said)) {
@@ -166,6 +173,7 @@ async function prompt(id, { sessionId, prompt }) {
     update(sessionId, { sessionUpdate: 'tool_call', toolCallId: q, title: 'Ask', kind: 'other', name: 'ask_user_question', status: 'completed',
       rawInput: { questions: [{ question: 'Which colour should the notes use?', options: [{ label: 'Red' }, { label: 'Blue' }] }] } });
   }
+  s.running = false;
   send({ id, result: { stopReason: cancelled ? 'cancelled' : 'end_turn' } });
 }
 
@@ -230,7 +238,8 @@ rl.on('line', async (line) => {
       clientSubagents = !!params?.clientCapabilities?.subagents;
       termDelta = params?.clientCapabilities?._meta?.terminal_output_delta === true;
       return send({ id, result: { protocolVersion: 1, agentInfo: { name: 'mock', title: 'Mock agent', version: '0.0.1' },
-        agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, delete: {}, resume: {} }, promptCapabilities: { image: true }, mcpCapabilities: { http: true } } } });
+        agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, delete: {}, resume: {} }, promptCapabilities: { image: true }, mcpCapabilities: { http: true } },
+        ...(steers ? { _meta: { steering: { supported: true } } } : {}) } });
     case 'session/new': {
       const sessionId = `mock-${Date.now()}`;
       const s = { cwd: params.cwd, model: 'mock-fast', mode: 'ask', effort: 'medium', title: '' };
@@ -306,6 +315,13 @@ rl.on('line', async (line) => {
     }
     case 'session/prompt':
       return prompt(id, params);
+    case '_session/steering': {
+      const s = sessions.get(params.sessionId);
+      if (!steers || !s) return send({ id, error: { code: -32601, message: `Method not found: ${method}` } });
+      if (!s.running) return send({ id, result: { outcome: 'promptRequired', reason: 'noRunningTurn' } });
+      s.steered.push(params.prompt.filter((b) => b.type === 'text').map((b) => b.text).join('\n'));
+      return send({ id, result: { outcome: 'injected' } });
+    }
     case 'session/cancel':
       cancelled = true;
       for (const [rid, r] of waiting) { r({ outcome: { outcome: 'cancelled' } }); waiting.delete(rid); }

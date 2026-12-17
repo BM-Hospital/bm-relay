@@ -11,6 +11,9 @@ const tools = @import("../model/tools.zig");
 const git = @import("../host/git.zig");
 const t = @import("../design/tokens.zig");
 const comp = @import("../design/components.zig");
+const results = @import("../model/results.zig");
+const diff = @import("diff.zig");
+const agents = @import("agents.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -24,6 +27,10 @@ pub const Entry = union(enum) {
     /// searched for 2 patterns"), shown instead of its first call.
     step: struct { tool: *Tool, more: usize, group: ?usize, open: bool, summary: ?[]const u8 = null },
     output: []const u8,
+    /// An edit's lines: small ones always, any as its step is opened.
+    diff: struct { lines: []const git.DiffLine, max: ?usize },
+    /// A command opened: all of it and what it printed, in a card.
+    run: *Tool,
     /// A subagent's own log, folded under the step that started it.
     agent: struct { tool: *Tool, at: usize, open: bool },
 };
@@ -32,11 +39,13 @@ fn settled(x: *const Tool) bool {
     return !tools.failed(x) and !tools.live(x) and tools.delegated(x) == null;
 }
 
-/// Whether the done calls `x` and `next` fold into one step: of one kind,
-/// or both only looking (reads, searches, fetches: Claude Code's own log
+/// Whether the done calls `x` and `next` fold into one step: of one kind
+/// (but edits), or both only looking (reads, searches, fetches: Claude Code's own log
 /// folds those into a sentence).
 fn folds(x: *const Tool, next: *const Tool) bool {
     if (!settled(next)) return false;
+    // Edits stand alone, each with its lines, as Claude Code's log has them.
+    if (std.mem.eql(u8, x.kind, "edit") or std.mem.eql(u8, next.kind, "edit")) return false;
     return std.mem.eql(u8, next.kind, x.kind) or (tools.looks(x) and tools.looks(next));
 }
 
@@ -75,9 +84,25 @@ pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []co
             }
         }
         const more = run - 1;
-        const is_open = turns.stepOpen(s, turn, at);
+        // A run's key apart from its first call's, which opens on its own.
+        const key = if (more > 0) at | group_bit else at;
+        const is_open = turns.stepOpen(s, turn, key);
         if (more > 0 and is_open) {
-            for (work[i .. i + run], 0..) |it, n| out.append(ar, .{ .step = .{ .tool = it.tool, .more = 0, .group = if (n == 0) at else null, .open = true } }) catch {};
+            // Its sentence heads it, and folds it again; under it each call,
+            // each opening on what it did.
+            var said: []const u8 = "";
+            if (ar.alloc(*const Tool, run)) |calls| {
+                for (calls, work[i .. i + run]) |*x, it| x.* = it.tool;
+                said = tools.sentence(ar, calls);
+            } else |_| {}
+            const head = if (said.len > 0) said else std.fmt.allocPrint(ar, "{d} steps", .{run}) catch "Steps";
+            out.append(ar, .{ .step = .{ .tool = tool, .more = more, .group = key, .open = true, .summary = head } }) catch {};
+            for (work[i .. i + run], 0..) |it, n| {
+                const can = results.opens(it.tool);
+                const o = can and turns.stepOpen(s, turn, at + n);
+                out.append(ar, .{ .step = .{ .tool = it.tool, .more = 0, .group = if (can) at + n else null, .open = o } }) catch {};
+                if (o) openedDetail(ar, &out, it.tool);
+            }
             i += run;
             continue;
         }
@@ -89,15 +114,40 @@ pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []co
             } else |_| {}
         }
         i += run;
-        out.append(ar, .{ .step = .{ .tool = tool, .more = more, .group = if (more > 0) at else null, .open = false, .summary = summary } }) catch {};
+        // A step of its own opens on what it did: an edit's diff, the output.
+        const can_open = more == 0 and results.opens(tool);
+        const open_now = can_open and is_open;
+        out.append(ar, .{ .step = .{ .tool = tool, .more = more, .group = if (more > 0 or can_open) key else null, .open = open_now, .summary = summary } }) catch {};
         if (tool.children.items.len > 0) out.append(ar, .{ .agent = .{ .tool = tool, .at = at, .open = turns.stepOpen(s, turn, at) } }) catch {};
-        // A command running shows what it prints last, as it prints it; one
-        // that failed, how it ended.
+        if (open_now) {
+            openedDetail(ar, &out, tool);
+            continue;
+        }
+        // Folded, a step shows nothing under it, as Claude's own log has
+        // it: a click opens it. A command running shows what it prints
+        // last, as it prints it.
         const running = more == 0 and tools.live(tool) and std.mem.eql(u8, tool.kind, "execute");
-        const shown: ?[]const u8 = if (tools.failed(tool) or running) tool.output else tools.report(ar, tool);
-        if (shown) |text| if (lastLines(ar, text, if (running) 4 else 6)) |l| out.append(ar, .{ .output = l }) catch {};
+        if (running) if (lastLines(ar, tool.output, 4)) |l| out.append(ar, .{ .output = l }) catch {};
     }
     return out.items;
+}
+
+/// Where a run of calls keeps whether it is open: apart from its first
+/// call's own key, its index in the turn.
+const group_bit: usize = 1 << 30;
+
+/// What an opened step shows: an edit's lines; a command, all of it and
+/// what it printed; anything else, the start of what it gave back.
+fn openedDetail(ar: std.mem.Allocator, out: *std.ArrayList(Entry), tool: *Tool) void {
+    if (std.mem.eql(u8, tool.kind, "edit") or std.mem.eql(u8, tool.kind, "move")) {
+        if (results.editLines(ar, tool)) |l| out.append(ar, .{ .diff = .{ .lines = l, .max = 400 } }) catch {};
+    } else if (std.mem.eql(u8, tool.kind, "execute")) {
+        out.append(ar, .{ .run = tool }) catch {};
+    } else {
+        const ls = results.lines(ar, tool.output);
+        const cut = ls[0..@min(ls.len, 80)];
+        if (cut.len > 0) out.append(ar, .{ .output = std.mem.join(ar, "\n", cut) catch "" }) catch {};
+    }
 }
 
 /// The last `n` lines of `text` that hold something, without the colours a
@@ -156,7 +206,18 @@ fn isStep(list: []const Entry, i: usize) bool {
 pub fn draw(a: *App, c: *ui.Context, s: *Session, turn: usize, list: []const Entry, asking: ?[]const u8) void {
     const col = ui.div(c).column().wFull();
     defer col.end();
+    // A turn's steps sit in a box of their own, apart from what the agent
+    // says between them; a subagent's log is in its box already.
+    const boxed = turn & (1 << 31) == 0;
+    var box: ?ui.Div = null;
     for (list, 0..) |e, i| {
+        if (boxed and e != .say and box == null) {
+            c.keyed(.{ turn, i, 1 });
+            box = ui.div(c).column().wFull().px(10).py(4).rounded(10).bg(t.alpha_100.alpha(0.35)).border(t.line);
+        } else if (e == .say) if (box) |bx| {
+            bx.end();
+            box = null;
+        };
         c.keyed(.{ turn, i });
         const above = i > 0 and isStep(list, i - 1);
         const below = isStep(list, i + 1);
@@ -164,6 +225,8 @@ pub fn draw(a: *App, c: *ui.Context, s: *Session, turn: usize, list: []const Ent
             .say => |x| say(a, c, s, x.body),
             .thought => |x| thought(a, c, s, turn, x.at, x.body, x.open, above, below and !x.open),
             .output => |body| output(c, body),
+            .diff => |d| diffRow(c, d.lines, d.max),
+            .run => |x| runCard(a, c, s, x),
             .agent => |x| agent(a, c, s, turn, x.tool, x.at, x.open, asking),
             .step => |x| {
                 const waiting = if (asking) |id| std.mem.eql(u8, id, x.tool.id) else false;
@@ -171,6 +234,7 @@ pub fn draw(a: *App, c: *ui.Context, s: *Session, turn: usize, list: []const Ent
             },
         }
     }
+    if (box) |bx| bx.end();
 }
 
 /// The vertical rule of the log, with the step's mark on it.
@@ -219,20 +283,27 @@ fn fullDetail(c: *ui.Context, text: []const u8) ?[]const u8 {
     return out.items;
 }
 
+/// A tip whose words wrap in its box, as a long command's must.
+fn tip(c: *ui.Context, anchor: ui.Interaction, words: []const u8) void {
+    _ = ui.tooltipBase(c, anchor) orelse return;
+    ui.text(c, words, .{ .size = 12, .mono = true, .color = t.background_100, .wrap = true });
+    ui.tooltipEnd(c, anchor);
+}
+
 fn thought(a: *App, c: *ui.Context, s: *Session, turn: usize, at: usize, body: []const u8, open: bool, above: bool, below: bool) void {
     const col = ui.div(c).column().wFull();
     defer col.end();
-    const row = ui.div(c).row().wFull().h(30).gap(10).control();
+    const row = ui.div(c).row().wFull().h(30).gap(10).rounded(6).hover(t.alpha_100).control();
     {
         const g = gutterOpen(c, above);
         comp.icon(c, "ellipsis", .{ .size = 14, .color = t.purple_900.alpha(0.8) });
         gutterClose(c, g, below);
     }
     {
-        const r = ui.div(c).row().grow().w(0).gap(8).itemsCenter().clip();
+        const r = ui.div(c).row().grow().w(0).hFull().gap(8).itemsCenter().clip();
         defer r.end();
-        ui.text(c, "Thought", .{ .size = 13, .color = t.gray_700 });
-        if (!open) ui.text(c, tools.firstLine(body), .{ .size = 13, .color = t.gray_700 });
+        ui.text(c, "Thought", .{ .size = 12, .color = t.gray_700 });
+        if (!open) ui.text(c, tools.firstLine(body), .{ .size = 12, .color = t.gray_600 });
         chevron(c, open, t.gray_700);
     }
     row.end();
@@ -253,6 +324,75 @@ fn output(c: *ui.Context, body: []const u8) void {
     defer box.end();
     var it = std.mem.splitScalar(u8, body, '\n');
     while (it.next()) |l| ui.text(c, l, .{ .size = 12, .mono = true, .color = t.gray_900 });
+}
+
+/// An edit's lines, under its step.
+fn diffRow(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) void {
+    const pad = ui.div(c).wFull().pl(26).pt(2).pb(8);
+    defer pad.end();
+    // A pixel in, so its lines' colours leave the border whole.
+    const box = ui.div(c).column().wFull().p(1).rounded(8).border(t.line).clip();
+    defer box.end();
+    diff.block(c, lines, max);
+    if (max) |m| if (lines.len > m) diff.moreLines(c, lines.len - m);
+}
+
+/// A command opened, as Claude Code's own log boxes it: the whole command
+/// after `$`, then what it printed, each with its own copy button.
+fn runCard(a: *App, c: *ui.Context, s: *Session, x: *Tool) void {
+    _ = a;
+    _ = s;
+    const pad = ui.div(c).wFull().pl(26).pt(2).pb(10);
+    defer pad.end();
+    const box = ui.div(c).column().wFull().rounded(8).border(t.line).bg(t.background_100).clip();
+    defer box.end();
+    const command = std.mem.trim(u8, tools.field(x, "command") orelse tools.field(x, "cmd") orelse tools.step(x)[1], " \r\n\t");
+    // A bar names each part and copies it; the part itself is a column,
+    // so its words wrap at the card's width.
+    if (bar(c, "Command", if (x.exit) |code| (if (code != 0) c.print("exit {d}", .{code}) else null) else null, "Copy the command")) @import("myzig").clipboard.writeText(command);
+    {
+        const d = ui.div(c).column().wFull().px(12).pb(10);
+        defer d.end();
+        c.node(d.index).style.selectable = true;
+        ui.text(c, c.print("$ {s}", .{command}), .{ .size = 12, .mono = true, .color = t.gray_900, .wrap = true, .leading = 1.45 });
+    }
+    const ls = results.lines(c.alloc(), x.output);
+    ui.div(c).wFull().h(1).bg(t.alpha_200).end();
+    if (ls.len == 0) {
+        const none = ui.div(c).wFull().px(12).py(8);
+        ui.text(c, if (tools.live(x)) "Running…" else "No output", .{ .size = 12, .color = t.gray_600 });
+        none.end();
+        return;
+    }
+    if (bar(c, "Output", null, "Copy the output")) @import("myzig").clipboard.writeText(std.mem.join(c.alloc(), "\n", ls) catch x.output);
+    // As tall as so many lines, then it scrolls, as Claude's own log does.
+    const box_out = ui.div(c).column().wFull().maxH(260).scrollY();
+    defer box_out.end();
+    const col = ui.div(c).column().wFull().px(12).pb(10).gap(1);
+    defer col.end();
+    c.node(col.index).style.selectable = true;
+    // Its end tells most: the last lines, and how many came before.
+    const most = 400;
+    const cut = ls[ls.len -| most..];
+    if (ls.len > most) ui.text(c, c.print("… {d} earlier line{s}", .{ ls.len - most, if (ls.len - most == 1) "" else "s" }), .{ .size = 12, .color = t.gray_600 });
+    for (cut) |l| ui.text(c, if (l.len > 0) l else " ", .{ .size = 12, .mono = true, .color = if (tools.failed(x)) t.red_900 else t.gray_700, .wrap = true, .leading = 1.45 });
+}
+
+/// A card's bar: what the part under it is, a note in red, and a button
+/// that copies it. True when pressed.
+fn bar(c: *ui.Context, name: []const u8, note: ?[]const u8, copy: []const u8) bool {
+    const row = ui.div(c).row().wFull().h(30).pl(12).pr(2).gap(8).itemsCenter();
+    defer row.end();
+    ui.text(c, name, .{ .size = 11, .weight = .medium, .color = t.gray_600 });
+    ui.div(c).grow().end();
+    if (note) |n| ui.text(c, n, .{ .size = 11, .mono = true, .color = t.red_900 });
+    return comp.iconButton(c, "copy", 13, copy);
+}
+
+/// A subagent's log, as the panel watching it shows it.
+pub fn drawLog(a: *App, c: *ui.Context, s: *Session, x: *Tool, asking: ?[]const u8) void {
+    const key = nested(x);
+    draw(a, c, s, key, entries(c.alloc(), s, key, x.children.items), asking);
 }
 
 /// Where a subagent's log keeps which of its steps are open: a key of its
@@ -325,9 +465,14 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
     const words: [2][]const u8 = if (summary) |line| .{ line, "" } else if (waiting) tools.awaiting(x) else tools.step(x);
     const bad = tools.failed(x);
     const now = tools.live(x) and !waiting;
-    const tone = if (bad) t.red_900 else if (now) t.gray_1000 else t.gray_700;
-    const row = ui.div(c).row().wFull().h(30).gap(10);
-    if (group != null) _ = row.control();
+    const tone = if (bad) t.red_900 else if (now) t.gray_900 else t.gray_700;
+    const deleg = agents.isAgent(x);
+    const watched = deleg and agents.watching(a, s, x);
+    const row = ui.div(c).row().wFull().h(30).gap(10).rounded(6);
+    // What opens shows it as the pointer comes on it.
+    if (group != null or deleg) _ = row.control().hover(t.alpha_100);
+    const hot = row.hovered();
+    if (watched) _ = row.bg(t.alpha_100);
     {
         const g = gutterOpen(c, above);
         if (waiting) {
@@ -338,23 +483,32 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
         gutterClose(c, g, below);
     }
     {
-        const r = ui.div(c).row().grow().w(0).gap(8).itemsCenter();
+        // As tall as the row, so the words sit level with the step's mark.
+        const r = ui.div(c).row().grow().w(0).hFull().gap(8).itemsCenter();
         defer r.end();
-        ui.text(c, words[0], .{ .size = 13, .color = tone });
+        ui.text(c, words[0], .{ .size = 12, .color = tone });
         {
             const d = ui.div(c).grow().w(0).clip();
             const detail = tools.relative(if (a.workspaceOf(s)) |w| w.path else "", words[1]);
-            ui.text(c, tools.firstLine(detail), .{ .size = 12, .mono = true, .color = if (now) t.gray_1000 else t.gray_900 });
+            ui.text(c, tools.firstLine(detail), .{ .size = 12, .mono = true, .color = if (now) t.gray_900 else t.gray_600 });
             d.end();
             // Cut off here: all of it under the pointer.
-            if (fullDetail(c, detail)) |full| ui.tooltip(c, d.interaction(), full);
+            if (group == null or deleg) if (fullDetail(c, detail)) |full| tip(c, d.interaction(), full);
         }
         if (std.mem.eql(u8, x.kind, "edit") and !bad) if (tools.editStat(c.alloc(), x)) |st| comp.stat(c, st[0], st[1]);
         if (more > 0 and summary == null) ui.text(c, c.print("+{d} more", .{more}), .{ .size = 12, .color = t.gray_700 });
-        if (group != null) chevron(c, open, t.gray_700);
+        // Whatever opens says so with its chevron, folded until clicked.
+        if (group != null) chevron(c, open, if (hot) t.gray_1000 else t.gray_700);
+        if (deleg and (hot or watched)) {
+            comp.icon(c, "panel-right", .{ .size = 13, .color = if (watched) t.pink_900 else t.gray_700 });
+            ui.text(c, if (watched) "Watching" else "Watch", .{ .size = 12, .color = if (watched) t.pink_900 else t.gray_700 });
+        }
     }
     row.end();
-    if (group) |at| if (comp.press(row)) turns.toggleStep(a, s, turn, at);
+    if (hot and (group != null or deleg)) c.cursor = .hand;
+    if (deleg) {
+        if (comp.press(row)) agents.open(a, s, x);
+    } else if (group) |at| if (comp.press(row)) turns.toggleStep(a, s, turn, at);
 }
 
 /// "3 files changed", their lines, and Review, which opens the changes panel.
@@ -398,7 +552,7 @@ pub fn filesCard(a: *App, c: *ui.Context, files: []const git.Change) void {
 
 const testing = std.testing;
 
-test "like calls fold and failures stand alone" {
+test "like calls fold, failures stand alone, and all of it opens on a click" {
     var th = transcript.Thread.init(testing.allocator);
     defer th.deinit();
     _ = th.begin("go", 0);
@@ -411,13 +565,22 @@ test "like calls fold and failures stand alone" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const list = entries(arena.allocator(), s, 0, th.turns.items[0].items.items);
-    try testing.expectEqual(@as(usize, 5), list.len);
+    // Folded, nothing shows under a step: the failure stands alone, its
+    // output a click away.
+    try testing.expectEqual(@as(usize, 4), list.len);
     try testing.expectEqual(@as(usize, 2), list[1].step.more);
-    try testing.expectEqualStrings("a\nb", list[3].output);
-    try s.open_steps.put(testing.allocator, 1, {});
+    try testing.expect(list[2].step.group != null and !list[2].step.open);
+    // Opened, a sentence heads the run and each call stands under it,
+    // each opening on its own.
+    try s.open_steps.put(testing.allocator, 1 | group_bit, {});
     const opened = entries(arena.allocator(), s, 0, th.turns.items[0].items.items);
     try testing.expectEqual(@as(usize, 7), opened.len);
     try testing.expect(opened[1].step.open);
+    try testing.expectEqual(@as(?usize, null), opened[2].step.group);
+    // A done command opens on a card: all of it, what it printed.
+    try s.open_steps.put(testing.allocator, 5, {});
+    const ran = entries(arena.allocator(), s, 0, th.turns.items[0].items.items);
+    try testing.expect(ran[ran.len - 1] == .run);
 }
 
 test "a running command shows its last lines, plain" {
@@ -429,4 +592,30 @@ test "a running command shows its last lines, plain" {
     try testing.expectEqualStrings("a.txt", lastLines(ar, "```console\na.txt\n```", 6).?);
     try testing.expectEqualStrings("title", plain(ar, "\x1b]0;x\x07title"));
     try testing.expect(lastLines(ar, "\n \n", 3) == null);
+}
+
+test "a search and an edit stay folded, and open on what they did" {
+    var th = transcript.Thread.init(testing.allocator);
+    defer th.deinit();
+    _ = th.begin("go", 0);
+    th.apply(.{ .tool_call = .{ .id = "g", .name = "Grep", .kind = "search", .status = "completed", .output = "Found 2 files\na.zig\nb.zig" } }, 0);
+    th.apply(.{ .text = "then" }, 0);
+    th.apply(.{ .tool_call = .{ .id = "e", .kind = "edit", .status = "completed", .diff = .{ .path = "a.zig", .old = "const a = 1;\n", .new = "const a = 2;\n" } } }, 0);
+    var big: std.ArrayList(u8) = .empty;
+    defer big.deinit(testing.allocator);
+    for (0..30) |i| try big.print(testing.allocator, "line {d}\n", .{i});
+    th.apply(.{ .tool_call = .{ .id = "w", .kind = "edit", .status = "completed", .diff = .{ .path = "b.zig", .old = null, .new = big.items } } }, 0);
+    const s = state.Session.create(testing.allocator, 1, "x");
+    defer s.destroy();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const list = entries(arena.allocator(), s, 0, th.turns.items[0].items.items);
+    // search; words; edit; the big edit: each folded, each opening.
+    try testing.expectEqual(@as(usize, 4), list.len);
+    for ([_]usize{ 0, 2, 3 }) |n| try testing.expect(list[n].step.group != null and !list[n].step.open);
+    try s.open_steps.put(testing.allocator, 2, {});
+    try s.open_steps.put(testing.allocator, 3, {});
+    const opened = entries(arena.allocator(), s, 0, th.turns.items[0].items.items);
+    try testing.expectEqual(@as(usize, 2), git.counts(opened[3].diff.lines)[0] + git.counts(opened[3].diff.lines)[1]);
+    try testing.expectEqual(@as(usize, 30), git.counts(opened[5].diff.lines)[0]);
 }
