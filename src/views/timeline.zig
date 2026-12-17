@@ -213,7 +213,7 @@ pub fn draw(a: *App, c: *ui.Context, s: *Session, turn: usize, list: []const Ent
     for (list, 0..) |e, i| {
         if (boxed and e != .say and box == null) {
             c.keyed(.{ turn, i, 1 });
-            box = ui.div(c).column().wFull().px(10).py(4).rounded(10).bg(t.alpha_100.alpha(0.35)).border(t.line);
+            box = ui.div(c).column().wFull().px(4).py(4).rounded(10).bg(t.alpha_100.alpha(0.35)).border(t.line);
         } else if (e == .say) if (box) |bx| {
             bx.end();
             box = null;
@@ -309,7 +309,7 @@ fn thought(a: *App, c: *ui.Context, s: *Session, turn: usize, at: usize, body: [
     row.end();
     if (comp.press(row)) turns.toggleStep(a, s, turn, at);
     if (open) {
-        const d = ui.div(c).wFull().pl(26).pb(8);
+        const d = ui.div(c).wFull().pl(32).pr(6).pb(8);
         c.node(d.index).style.selectable = true;
         defer d.end();
         ui.text(c, body, .{ .size = 13, .color = t.gray_700, .wrap = true, .leading = 1.4 });
@@ -317,18 +317,19 @@ fn thought(a: *App, c: *ui.Context, s: *Session, turn: usize, at: usize, body: [
 }
 
 fn output(c: *ui.Context, body: []const u8) void {
-    const pad = ui.div(c).wFull().pl(26).pt(2).pb(8);
+    const pad = ui.div(c).wFull().pl(32).pr(6).pt(2).pb(8);
     defer pad.end();
-    const box = ui.div(c).column().wFull().px(12).py(10).rounded(8).bg(t.background_200).border(t.alpha_200).clip();
+    // A shade on the box it is in, not a hole of black through it.
+    const box = ui.div(c).column().wFull().px(12).py(8).rounded(8).bg(t.alpha_100).border(t.line).clip();
     c.node(box.index).style.selectable = true;
     defer box.end();
     var it = std.mem.splitScalar(u8, body, '\n');
-    while (it.next()) |l| ui.text(c, l, .{ .size = 12, .mono = true, .color = t.gray_900 });
+    while (it.next()) |l| ui.text(c, l, .{ .size = 12, .mono = true, .color = t.gray_700 });
 }
 
 /// An edit's lines, under its step.
 fn diffRow(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) void {
-    const pad = ui.div(c).wFull().pl(26).pt(2).pb(8);
+    const pad = ui.div(c).wFull().pl(32).pr(6).pt(2).pb(8);
     defer pad.end();
     // A pixel in, so its lines' colours leave the border whole.
     const box = ui.div(c).column().wFull().p(1).rounded(8).border(t.line).clip();
@@ -342,7 +343,7 @@ fn diffRow(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) void {
 fn runCard(a: *App, c: *ui.Context, s: *Session, x: *Tool) void {
     _ = a;
     _ = s;
-    const pad = ui.div(c).wFull().pl(26).pt(2).pb(10);
+    const pad = ui.div(c).wFull().pl(32).pr(6).pt(2).pb(10);
     defer pad.end();
     const box = ui.div(c).column().wFull().rounded(8).border(t.line).bg(t.background_100).clip();
     defer box.end();
@@ -407,7 +408,7 @@ fn agent(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, at: usize,
     const live = tools.live(x);
     // A column as wide as the log, not a box that grows into a row: the
     // Markdown inside is measured at its width.
-    const body = ui.div(c).column().wFull().pl(20).pb(6);
+    const body = ui.div(c).column().wFull().pl(26).pr(6).pb(6);
     defer body.end();
     const head = ui.div(c).row().h(26).px(8).gap(8).itemsCenter().rounded(6).hover(t.alpha_100).control();
     {
@@ -468,7 +469,9 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
     const tone = if (bad) t.red_900 else if (now) t.gray_900 else t.gray_700;
     const deleg = agents.isAgent(x);
     const watched = deleg and agents.watching(a, s, x);
-    const row = ui.div(c).row().wFull().h(30).gap(10).rounded(6);
+    // Room on both sides: the pill under the pointer does not touch the
+    // icon or the chevron.
+    const row = ui.div(c).row().wFull().h(30).px(6).gap(10).rounded(6);
     // What opens shows it as the pointer comes on it.
     if (group != null or deleg) _ = row.control().hover(t.alpha_100);
     const hot = row.hovered();
@@ -486,7 +489,8 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
         // As tall as the row, so the words sit level with the step's mark.
         const r = ui.div(c).row().grow().w(0).hFull().gap(8).itemsCenter();
         defer r.end();
-        ui.text(c, words[0], .{ .size = 12, .color = tone });
+        // A subagent's name stands out from the task after it.
+        ui.text(c, words[0], .{ .size = 12, .weight = if (deleg) .medium else .regular, .color = if (deleg and !bad) t.gray_1000 else tone });
         {
             const d = ui.div(c).grow().w(0).clip();
             const detail = tools.relative(if (a.workspaceOf(s)) |w| w.path else "", words[1]);

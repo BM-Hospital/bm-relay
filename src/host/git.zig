@@ -85,6 +85,11 @@ fn line(gpa: std.mem.Allocator, io: Io, cwd: []const u8, args: []const []const u
     }
 }
 
+/// Where the remote "origin" is, as git has it.
+pub fn originUrl(gpa: std.mem.Allocator, io: Io, cwd: []const u8) ?[]u8 {
+    return line(gpa, io, cwd, &.{ "remote", "get-url", "origin" });
+}
+
 pub fn branch(gpa: std.mem.Allocator, io: Io, cwd: []const u8) ?[]u8 {
     return line(gpa, io, cwd, &.{ "rev-parse", "--abbrev-ref", "HEAD" });
 }

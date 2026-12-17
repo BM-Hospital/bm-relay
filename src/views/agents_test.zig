@@ -1,6 +1,6 @@
 //! A subagent watched beside the session: its step opens the panel, which
-//! shows its task, its log as it grows, and its report; chips switch
-//! between the turn's subagents.
+//! shows its task, its log as it grows, and its report; the pill under the
+//! thread opens the list of them all, those at work first.
 const std = @import("std");
 const ui = @import("myzig").ui;
 const t = @import("../design/tokens.zig");
@@ -25,7 +25,7 @@ const TH = struct {
             defer main.end();
             thread.draw(h.a, c, h.s);
         }
-        if (agents.target(h.a) != null) {
+        if (agents.shown(h.a) != null) {
             const p = ui.div(c).column().w(420).hFull().border(t.alpha_200);
             defer p.end();
             agents.draw(h.a, c);
@@ -67,6 +67,7 @@ test "a subagent's step opens a panel that follows its work" {
     defer tester.deinit();
     for (0..3) |_| tester.frame();
     try std.testing.expect(a.watch == null);
+    try std.testing.expect(tester.containsText("2 subagents working"));
     // The subagent's step, pressed: the panel opens on it.
     try tester.clickText("review-pr");
     for (0..3) |_| tester.frame();
@@ -83,10 +84,27 @@ test "a subagent's step opens a panel that follows its work" {
     try std.testing.expect(tester.containsText("Report"));
     try std.testing.expect(tester.containsText("Done"));
     if (shot_dir) |d| try tester.screenshot(try std.fmt.allocPrint(ar, "{s}/agent_panel.png", .{d}));
-    // A chip switches to the other subagent; Close shuts the panel.
-    try tester.clickText("docs-sync");
+    // The pill counts what still works, and opens the list: at work
+    // first, the finished under.
+    try tester.clickText("1 subagent working");
+    for (0..3) |_| tester.frame();
+    try std.testing.expect(agents.shown(a) != null and agents.target(a) == null);
+    try std.testing.expect(tester.containsText("Subagents"));
+    try std.testing.expect(tester.containsText("Finished 1"));
+    try std.testing.expect(tester.containsText("Update docs/sessions.md"));
+    if (shot_dir) |d| try tester.screenshot(try std.fmt.allocPrint(ar, "{s}/agent_list.png", .{d}));
+    // A row opens its subagent; the pill again, while the list shows, shuts it.
+    try tester.clickText("Update docs/sessions.md");
     for (0..3) |_| tester.frame();
     try std.testing.expectEqualStrings("t2", a.watch.?.id());
+    try tester.clickText("1 subagent working");
+    for (0..3) |_| tester.frame();
+    try std.testing.expect(agents.target(a) == null);
+    try tester.clickText("1 subagent working");
+    tester.frame();
+    try std.testing.expect(a.watch == null);
+    try tester.clickText("1 subagent working");
+    tester.frame();
     agents.close(a);
     tester.frame();
     try std.testing.expect(a.watch == null);

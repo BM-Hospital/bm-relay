@@ -317,6 +317,8 @@ pub const Workspace = struct {
     pr_for: ?[]u8 = null,
     pr_at: i64 = 0,
     pr_looking: bool = false,
+    /// The repository's page on GitHub, when origin is there.
+    repo: ?[]u8 = null,
 
     pub fn create(gpa: std.mem.Allocator, path: []const u8) *Workspace {
         const w = gpa.create(Workspace) catch @panic("out of memory");
@@ -332,6 +334,7 @@ pub const Workspace = struct {
         if (w.branch) |b| w.gpa.free(b);
         git.freeChanges(w.gpa, w.status);
         w.setPr(null, null);
+        w.setRepo(null);
         w.found.deinit();
         w.gpa.free(w.path);
         w.gpa.destroy(w);
@@ -355,6 +358,11 @@ pub const Workspace = struct {
         const f = w.pr_for orelse return null;
         if (!std.mem.eql(u8, b, f)) return null;
         return w.pr;
+    }
+
+    pub fn setRepo(w: *Workspace, r: ?[]u8) void {
+        if (w.repo) |x| w.gpa.free(x);
+        w.repo = r;
     }
 
     pub fn setBranch(w: *Workspace, b: ?[]u8) void {

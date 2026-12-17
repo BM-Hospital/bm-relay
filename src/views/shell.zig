@@ -8,6 +8,7 @@ const state = @import("../app/state.zig");
 const sessions = @import("../app/sessions.zig");
 const format = @import("../app/format.zig");
 const t = @import("../design/tokens.zig");
+const fx = @import("../design/fx.zig");
 const k = @import("../design/components.zig");
 const palette = @import("palette.zig");
 const changes = @import("changes.zig");
@@ -104,7 +105,9 @@ fn navRow(c: *ui.Context, name: []const u8, label: []const u8, keys: []const u8,
     const r = ui.div(c).row().wFull().h(30).px(8).gap(10).itemsCenter().rounded(6).control();
     if (on) _ = r.bg(t.alpha_200);
     _ = r.hover(t.alpha_200);
-    k.icon(c, name, .{ .size = 16, .color = tint });
+    // One quiet colour for all three: a rainbow of icons reads as noise.
+    _ = tint;
+    k.icon(c, name, .{ .size = 16, .color = if (on) t.gray_1000 else t.gray_900 });
     clipped(c, label, .{ .size = 13 });
     if (keys.len > 0) ui.text(c, keys, .{ .size = 12, .color = t.gray_700 });
     r.end();
@@ -166,7 +169,7 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
         const hi = head.interaction();
         _ = head.hover(t.alpha_100);
         if (hi.hovered) c.cursor = .hand;
-        folderMark(c, w.name, current);
+        folderMark(c, w.name, current, a.store.data.motion and working(w));
         clipped(c, w.name, .{ .size = 13, .weight = .semibold, .color = if (current) t.gray_1000 else t.gray_900 });
         // Its count, or on hover a new session in it and the fold: the
         // plus is always built, a box that came and went would move the ids
@@ -232,12 +235,24 @@ fn markColor(name: []const u8) ui.Color {
 
 /// A folder's mark: the first letter of its name on its colour, brighter
 /// for the folder the open session is in.
-fn folderMark(c: *ui.Context, name: []const u8, current: bool) void {
+/// A ring turns round it while one of the folder's sessions works.
+fn folderMark(c: *ui.Context, name: []const u8, current: bool, on: bool) void {
     const hue = markColor(name);
+    const r = fx.ring(c, 20, 5, on);
+    defer r.end();
+    // Solid under its colour: the ring shows round it, not through it.
+    const base = fx.ringBase(c, 20, 5);
+    defer base.end();
     const b = ui.div(c).w(20).h(20).center().rounded(5).bg(hue.alpha(if (current) 0.26 else 0.16));
     defer b.end();
     const letter: u8 = if (name.len > 0) std.ascii.toUpper(name[0]) else '?';
     ui.text(c, c.print("{c}", .{letter}), .{ .size = 11, .weight = .bold, .color = hue });
+}
+
+/// Whether any of the folder's sessions works.
+fn working(w: *const Workspace) bool {
+    for (w.sessions.items) |s| if (statusOf(s) == .running) return true;
+    return false;
 }
 
 /// Opens a folder where the system shows files.
@@ -499,6 +514,7 @@ pub fn header(a: *App, c: *ui.Context) void {
     ui.text(c, w.name, .{ .size = 13, .color = t.gray_900 });
     k.icon(c, "chevron-right", .{ .size = 12, .color = t.gray_600 });
     clipped(c, a.label(s), .{ .size = 13, .weight = .medium });
+    repoButton(c, w);
     prButton(c, w);
     branches.button(a, c, w, .{ .menu = &a.menus.branch, .chars = 32, .height = 28 });
     if (a.changes == null) changesToggle(a, c, w);
@@ -518,6 +534,17 @@ pub fn header(a: *App, c: *ui.Context) void {
 
 /// The branch's pull request on GitHub, by its number, in its state's
 /// colour; pressed, it opens in the browser. None without one.
+/// The repository on GitHub, when the folder's origin is there.
+fn repoButton(c: *ui.Context, w: *Workspace) void {
+    const url = w.repo orelse return;
+    const b = ui.div(c).w(28).h(28).center().rounded(6).border(t.alpha_400).hover(t.alpha_200).control();
+    const hot = b.hovered();
+    k.icon(c, "github", .{ .size = 15, .color = if (hot) t.gray_1000 else t.gray_900 });
+    b.end();
+    ui.tooltip(c, b.interaction(), c.print("Open {s} on GitHub", .{url["https://github.com/".len..]}));
+    if (k.press(b)) _ = @import("myzig").shell.openUrl(url);
+}
+
 fn prButton(c: *ui.Context, w: *Workspace) void {
     const pr = w.currentPr() orelse return;
     const icon, const tone, const word = switch (pr.state) {

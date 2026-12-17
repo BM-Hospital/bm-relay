@@ -41,6 +41,37 @@ fn choices(a: *App, c: *ui.Context) void {
         for (look.sizes, &names) |s, *n| n.* = s[1];
         if (segmented(c, &names, look.sizeIndex(a))) |i| look.setTextSize(a, look.sizes[i][0]);
     }
+    rows.sep(c, 16);
+    {
+        const r = rows.row(c);
+        defer r.end();
+        rows.rowText(c, "Snow", "Snow falls over the composer and settles on it; typing throws a puff");
+        const on = a.store.data.snow;
+        if (segmented(c, &.{ "On", "Off" }, if (on) 0 else 1)) |i| if ((i == 0) != on) {
+            a.store.data.snow = i == 0;
+            a.store.save();
+            a.redraw();
+        };
+    }
+    rows.sep(c, 16);
+    {
+        const r = rows.row(c);
+        defer r.end();
+        rows.rowText(c, "Snow colour", "The snow's colours, and the working ring's");
+        snowSwatches(a, c);
+    }
+    rows.sep(c, 16);
+    {
+        const r = rows.row(c);
+        defer r.end();
+        rows.rowText(c, "Working ring", "A ring turns round a folder's mark while one of its sessions works");
+        const on = a.store.data.motion;
+        if (segmented(c, &.{ "On", "Off" }, if (on) 0 else 1)) |i| if ((i == 0) != on) {
+            a.store.data.motion = i == 0;
+            a.store.save();
+            a.redraw();
+        };
+    }
 }
 
 /// Buttons side by side, one of them chosen: the one pressed, if any.
@@ -58,6 +89,33 @@ fn segmented(c: *ui.Context, labels: []const []const u8, chosen: usize) ?usize {
         if (comp.press(b)) pressed = i;
     }
     return pressed;
+}
+
+/// A dot of each snow colour, its three colours across it, the chosen one ringed.
+fn snowSwatches(a: *App, c: *ui.Context) void {
+    const fx = @import("../../design/fx.zig");
+    const row = ui.div(c).row().gap(6).itemsCenter();
+    defer row.end();
+    const chosen = fx.Hue.parse(a.store.data.snow_hue);
+    inline for (@typeInfo(fx.Hue).@"enum".field_names) |name| {
+        const x = @field(fx.Hue, name);
+        c.keyed(@intFromEnum(x));
+        const on = x == chosen;
+        const ring = ui.div(c).w(26).h(26).rounded(13).center().border(if (on) t.gray_1000 else t.gray_1000.alpha(0)).control();
+        const dot = ui.div(c).w(18).h(18).rounded(9).border(t.alpha_300);
+        const cs = x.colors();
+        const g = c.alloc().create(ui.Gradient) catch unreachable;
+        g.* = .{ .angle = 135, .stops = c.alloc().dupe(ui.Stop, &.{ .{ .color = cs[0], .at = 0 }, .{ .color = cs[1], .at = 0.5 }, .{ .color = cs[2], .at = 1 } }) catch unreachable };
+        c.node(dot.index).style.gradient = g;
+        dot.end();
+        ring.end();
+        ui.tooltip(c, ring.interaction(), x.name());
+        if (comp.press(ring) and !on) {
+            a.store.data.snow_hue = @tagName(x);
+            a.store.save();
+            a.redraw();
+        }
+    }
 }
 
 /// A dot of each accent, the chosen one ringed.

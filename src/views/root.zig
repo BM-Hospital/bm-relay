@@ -22,6 +22,7 @@ const App = app_mod.App;
 
 pub fn view(a: *App, c: *ui.Context) void {
     appearance.apply(a, c);
+    @import("../design/fx.zig").use(.parse(a.store.data.snow_hue));
     shortcuts(a, c);
     if (a.anyRunning()) c.frameIn(1);
     turns.tick(a);
@@ -82,7 +83,7 @@ fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {
         defer side.end();
         thread.beside(a, c, b);
     }
-    const watched = agents.target(a) != null;
+    const watched = agents.shown(a) != null;
     if (a.watch != null and !watched) a.watch = null;
     if (watched or a.changes != null) {
         resizeHandle(a, c);

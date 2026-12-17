@@ -13,6 +13,7 @@ const format = @import("../app/format.zig");
 const t = @import("../design/tokens.zig");
 const viewer = @import("viewer.zig");
 const comp = @import("../design/components.zig");
+const fx = @import("../design/fx.zig");
 const menus = @import("composer_menus.zig");
 
 const App = app_mod.App;
@@ -31,7 +32,17 @@ pub fn draw(a: *App, c: *ui.Context) void {
     // Keyed: what shows above it (the picker, the queue) must not move the
     // draft's id, which holds the keyboard's focus.
     c.keyed(@as(u32, 0xc0de));
+    const holder = ui.div(c).column().wFull();
+    defer holder.end();
     card(a, c);
+    // Over the card: the drift on its top edge, the frost in its corners,
+    // the flakes above. Its size is the card's as last laid out.
+    if (a.store.data.snow) if (holder.interaction().rect) |r| {
+        const over = ui.div(c).absolute().offset(0, -fx.snow_h);
+        // Still while the window is behind others: no frames spent on it.
+        fx.snow(c, &a.snow, r.w, r.h, if (a.window) |win| win.isFocused() else true);
+        over.end();
+    };
 }
 
 /// What waits above the composer: a retry, prompts steering the turn,
@@ -189,6 +200,12 @@ fn card(a: *App, c: *ui.Context) void {
         "Reply, or type @ for files and / for skills") else "Describe a change. @ to mention files, / for skills";
     const r = ui.textArea(c, &a.composer, .{ .lines = .{ 1, 12 }, .placeholder = hint, .bare = true, .size = 14, .decor = @import("composer_decor.zig").of(a) });
     if (r.changed) draft.updatePicker(a);
+    if (a.store.data.snow) {
+        // The caret as the text area laid it out: the puff rises over it.
+        const rect = box.interaction().rect;
+        const caret: ?f32 = if (c.focused_text) |ft| (if (ft.id == a.composer.id) (if (rect) |b| ft.caret_rect.x - b.x else null) else null) else null;
+        fx.typed(&a.snow, if (rect) |b| b.w else 0, a.composer.len(), caret);
+    }
     // Nothing else holds the keyboard: the draft takes it.
     if (c.focus == 0 and a.composer.id != 0 and a.dialog == null and !a.viewer.overlay.open and !a.palette.open) c.focus = a.composer.id;
     if (box.clicked() and !focused) c.focus = a.composer.id;
@@ -340,9 +357,10 @@ fn attachments(a: *App, c: *ui.Context) void {
         // Keyed by its bytes: every pasted picture is named "Pasted image",
         // and a key is decoded once, so a name showed the first one pasted.
         {
-            const fit = ui.div(c).w(56).h(56).center().rounded(10).bg(t.alpha_100);
+            // Filled, its middle shown: no bars above and below a wide one.
+            const fit = ui.div(c).w(56).h(56).center().rounded(10).clip().bg(t.alpha_100).border(t.line);
             defer fit.end();
-            _ = viewer.thumbnail(a, c, c.print("draft:{x}:{d}", .{ @intFromPtr(img.bytes.ptr), img.bytes.len }), img.bytes, 56, 8);
+            _ = viewer.cover(a, c, c.print("draft:{x}:{d}", .{ @intFromPtr(img.bytes.ptr), img.bytes.len }), img.bytes, 56);
         }
         {
             const x = ui.div(c).absolute().offset(40, -6).w(22).h(22).center().rounded(11).bg(t.gray_100).opacity(if (hot) 1 else 0);

@@ -42,6 +42,47 @@ pub fn parse(gpa: std.mem.Allocator, text: []const u8) ?Pr {
     return .{ .number = p.number, .url = gpa.dupe(u8, p.url) catch return null, .state = state };
 }
 
+/// The repository's page on GitHub for a remote's URL, in any of git's
+/// spellings ("git@github.com:o/r.git", "https://github.com/o/r",
+/// "ssh://git@github.com/o/r.git"); null for a remote elsewhere.
+pub fn webUrl(gpa: std.mem.Allocator, remote: []const u8) ?[]u8 {
+    const r = std.mem.trim(u8, remote, " \r\n\t");
+    const prefixes = [_][]const u8{ "git@github.com:", "https://github.com/", "http://github.com/", "ssh://git@github.com/", "git://github.com/" };
+    var rest: []const u8 = for (prefixes) |p| {
+        if (std.mem.startsWith(u8, r, p)) break r[p.len..];
+    } else blk: {
+        // "https://user@github.com/o/r": a name before the host.
+        const at = std.mem.indexOf(u8, r, "@github.com/") orelse return null;
+        if (!std.mem.startsWith(u8, r, "https://")) return null;
+        break :blk r[at + "@github.com/".len ..];
+    };
+    rest = std.mem.trimEnd(u8, rest, "/");
+    if (std.mem.endsWith(u8, rest, ".git")) rest = rest[0 .. rest.len - 4];
+    // Owner and name, nothing more.
+    const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return null;
+    if (slash == 0 or slash == rest.len - 1 or std.mem.indexOfScalarPos(u8, rest, slash + 1, '/') != null) return null;
+    return std.fmt.allocPrint(gpa, "https://github.com/{s}", .{rest}) catch null;
+}
+
+test "a remote's GitHub page, from any of git's spellings" {
+    const gpa = std.testing.allocator;
+    const cases = [_][2][]const u8{
+        .{ "git@github.com:BM-Hospital/bm-relay.git", "https://github.com/BM-Hospital/bm-relay" },
+        .{ "https://github.com/o/r", "https://github.com/o/r" },
+        .{ "https://github.com/o/r.git\n", "https://github.com/o/r" },
+        .{ "ssh://git@github.com/o/r.git", "https://github.com/o/r" },
+        .{ "https://me@github.com/o/r.git", "https://github.com/o/r" },
+    };
+    for (cases) |cs| {
+        const got = webUrl(gpa, cs[0]).?;
+        defer gpa.free(got);
+        try std.testing.expectEqualStrings(cs[1], got);
+    }
+    try std.testing.expect(webUrl(gpa, "git@gitlab.com:o/r.git") == null);
+    try std.testing.expect(webUrl(gpa, "/srv/git/r.git") == null);
+    try std.testing.expect(webUrl(gpa, "https://github.com/o") == null);
+}
+
 test "a pull request read from gh's answer" {
     const gpa = std.testing.allocator;
     const p = parse(gpa, "{\"isDraft\":false,\"number\":42,\"state\":\"OPEN\",\"url\":\"https://github.com/o/r/pull/42\"}").?;

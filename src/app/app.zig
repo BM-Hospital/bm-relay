@@ -117,6 +117,10 @@ pub const App = struct {
     changes_width: f32 = 576,
     /// The subagent watched beside the session, in the changes panel's place.
     watch: ?@import("../views/agents.zig").Watch = null,
+    /// The subagents' list keeps the finished ones folded.
+    agents_folded: bool = false,
+    /// The snow over the composer.
+    snow: @import("../design/fx.zig").Snow = .{},
     /// The sidebar's edge being dragged: saved as it is let go.
     sidebar_dragged: bool = false,
     first_prompt: ?[]u8 = null,
