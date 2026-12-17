@@ -148,7 +148,7 @@ fn card(a: *App, c: *ui.Context) void {
     if (over) _ = box.bg(t.gray_100.mix(t.accent, 0.08));
     keys(a, c, focused);
     const hint = if (s) |x| (if (x.isEmpty()) "Describe a change. @ to mention files, / for skills" else "Reply, or type @ for files and / for skills") else "Describe a change. @ to mention files, / for skills";
-    const r = ui.textArea(c, &a.composer, .{ .lines = .{ 1, 12 }, .placeholder = hint, .bare = true, .size = 14 });
+    const r = ui.textArea(c, &a.composer, .{ .lines = .{ 1, 12 }, .placeholder = hint, .bare = true, .size = 14, .decor = @import("composer_decor.zig").of(a) });
     if (r.changed) draft.updatePicker(a);
     // Nothing else holds the keyboard: the draft takes it.
     if (c.focus == 0 and a.composer.id != 0 and a.dialog == null and !a.viewer.overlay.open and !a.palette.open) c.focus = a.composer.id;
