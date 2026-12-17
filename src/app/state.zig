@@ -114,6 +114,9 @@ pub const Session = struct {
     /// When the user stopped the running turn (ms), while the agent has
     /// not said it stopped.
     stopping: ?i64 = null,
+    /// The turn was stopped to send the queue's first prompt now: it goes
+    /// as the turn ends, however it ends.
+    send_after_stop: bool = false,
     options: proto.Options,
     caps_arena: std.heap.ArenaAllocator,
     caps: proto.Capabilities = .{},

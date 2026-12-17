@@ -53,6 +53,7 @@ fn dock(a: *App, c: *ui.Context, s: *Session) void {
         comp.spinner(c, 12);
     }
     var remove: ?usize = null;
+    var now: ?usize = null;
     for (s.queue.items, 0..) |q, i| {
         c.keyed(i);
         const row = dockRow(c);
@@ -62,6 +63,16 @@ fn dock(a: *App, c: *ui.Context, s: *Session) void {
         const line = q.text[0 .. std.mem.indexOfScalar(u8, q.text, '\n') orelse q.text.len];
         clippedText(c, if (line.len > 0) line else "Images");
         if (q.images.len > 0) ui.text(c, if (q.images.len == 1) "1 image" else c.print("{d} images", .{q.images.len}), .{ .size = 12, .color = t.gray_700 });
+        // While a turn runs: send it now, into the turn or stopping it.
+        if (hot and s.thread.running()) {
+            const into = turns.steers(s) and q.images.len == 0 and q.text.len > 0 and q.text[0] != '/';
+            const b = ui.div(c).row().h(22).px(8).gap(4).itemsCenter().rounded(6).border(t.line).hover(t.alpha_200).control();
+            comp.icon(c, "arrow-up", .{ .size = 12, .color = t.gray_1000 });
+            ui.text(c, if (into) "Send now" else "Stop and send", .{ .size = 12, .color = t.gray_1000 });
+            b.end();
+            ui.tooltip(c, b.interaction(), if (into) "Into the running turn, at its next step · Ctrl+Enter" else "Stop the turn and send this · Ctrl+Enter");
+            if (comp.press(b)) now = i;
+        }
         {
             const x = ui.div(c).w(20).h(20).center().rounded(5).opacity(if (hot) 1 else 0);
             comp.icon(c, "x", .{ .size = 12, .color = t.gray_900 });
@@ -70,7 +81,7 @@ fn dock(a: *App, c: *ui.Context, s: *Session) void {
         }
         row.end();
     }
-    if (remove) |i| turns.removeQueued(a, s, i);
+    if (remove) |i| turns.removeQueued(a, s, i) else if (now) |i| turns.sendNow(a, s, i);
 }
 
 fn dockRow(c: *ui.Context) ui.Div {
@@ -168,7 +179,12 @@ fn card(a: *App, c: *ui.Context) void {
     _ = box.border(if (over) t.accent else if (focused) t.alpha_300.mix(t.gray_600, 0.4) else t.alpha_400);
     if (over) _ = box.bg(t.gray_100.mix(t.accent, 0.08));
     keys(a, c, focused);
-    const hint = if (s) |x| (if (x.isEmpty()) "Describe a change. @ to mention files, / for skills" else "Reply, or type @ for files and / for skills") else "Describe a change. @ to mention files, / for skills";
+    const hint = if (s) |x| (if (x.isEmpty())
+        "Describe a change. @ to mention files, / for skills"
+    else if (x.thread.running())
+        (if (turns.steers(x)) "Enter to queue, Ctrl+Enter to send now" else "Enter to queue, Ctrl+Enter to stop and send")
+    else
+        "Reply, or type @ for files and / for skills") else "Describe a change. @ to mention files, / for skills";
     const r = ui.textArea(c, &a.composer, .{ .lines = .{ 1, 12 }, .placeholder = hint, .bare = true, .size = 14, .decor = @import("composer_decor.zig").of(a) });
     if (r.changed) draft.updatePicker(a);
     // Nothing else holds the keyboard: the draft takes it.
@@ -188,6 +204,27 @@ fn keys(a: *App, c: *ui.Context, focused: bool) void {
         if (takeKey(c, .down)) draft.pickerStep(a, 1);
         if (takeKey(c, .tab) or takeKey(c, .enter)) draft.acceptPick(a);
         if (takeKey(c, .escape)) a.picker = null;
+        return;
+    }
+    // While a turn runs: into it now, not after it (an empty draft sends
+    // the queue's first).
+    if (takeCtrlEnter(c)) {
+        const s = a.active orelse return;
+        const text = draft.text(a);
+        defer a.gpa.free(text);
+        const empty = std.mem.trim(u8, text, " \r\n\t").len == 0 and a.attachments.items.len == 0;
+        if (!s.thread.running()) {
+            if (empty) _ = turns.submit(a, "") else send(a, text);
+            return;
+        }
+        if (empty) {
+            if (s.queue.items.len > 0) turns.sendNow(a, s, 0);
+            return;
+        }
+        const before = s.queue.items.len;
+        if (!turns.submit(a, text)) return;
+        draft.clear(a);
+        if (s.queue.items.len > before) turns.sendNow(a, s, s.queue.items.len - 1);
         return;
     }
     if (takeKey(c, .enter)) {
@@ -234,6 +271,22 @@ pub fn takeKey(c: *ui.Context, k: @typeInfo(@TypeOf(@as(ui.Context, undefined).i
     };
     const sc = in.shortcut orelse return false;
     if (sc.key != code or sc.shift or sc.ctrl or sc.alt or sc.cmd) return false;
+    in.shortcut = null;
+    c.shortcut_taken = true;
+    c.changed = true;
+    return true;
+}
+
+/// Ctrl+Enter (Cmd+Enter), before the draft takes it for a new line.
+fn takeCtrlEnter(c: *ui.Context) bool {
+    const in = &c.input;
+    if (in.key == .enter and (in.ctrl or in.cmd) and !in.shift) {
+        in.key = null;
+        c.changed = true;
+        return true;
+    }
+    const sc = in.shortcut orelse return false;
+    if (sc.key != ui.Shortcut.enter or !(sc.ctrl or sc.cmd) or sc.shift or sc.alt) return false;
     in.shortcut = null;
     c.shortcut_taken = true;
     c.changed = true;
