@@ -17,6 +17,8 @@ const sessions = new Map();
 const waiting = new Map();
 let nextId = 1000;
 let cancelled = false;
+// The client takes a command's output in pieces (`_meta.terminal_output_delta`).
+let termDelta = false;
 
 // MOCK_MANY: a router's hundreds of models ("openrouter/<company>/<model>"),
 // as OpenCode offers them.
@@ -114,7 +116,18 @@ async function prompt(id, { sessionId, prompt }) {
       if (!chosen) return send({ id, result: { stopReason: 'cancelled' } });
     }
   }
-  if (!denied) {
+  if (!denied && termDelta) {
+    // As Claude Code's adapter, to a client that takes the terminal
+    // extension's deltas: the output in pieces as the command runs, then
+    // how it ended.
+    update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: run, status: 'in_progress', content: [{ type: 'terminal', terminalId: run }], _meta: { terminal_info: { terminal_id: run } } });
+    for (const data of [' M README.md\n', '\x1b[31m?? notes.md\x1b[0m\n', '?? todo.md\n']) {
+      await sleep(60);
+      update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: run, _meta: { terminal_output_delta: { terminal_id: run, data } } });
+    }
+    update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: run, status: 'completed', content: [{ type: 'terminal', terminalId: run }],
+      _meta: { claudeCode: { toolName: 'Bash' }, terminal_exit: { terminal_id: run, exit_code: 0, signal: null } } });
+  } else if (!denied) {
     update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: run, status: 'in_progress' });
     await sleep(200);
     update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: run, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: ' M README.md\n?? notes.md\n' } }] });
@@ -215,6 +228,7 @@ rl.on('line', async (line) => {
   switch (method) {
     case 'initialize':
       clientSubagents = !!params?.clientCapabilities?.subagents;
+      termDelta = params?.clientCapabilities?._meta?.terminal_output_delta === true;
       return send({ id, result: { protocolVersion: 1, agentInfo: { name: 'mock', title: 'Mock agent', version: '0.0.1' },
         agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, delete: {}, resume: {} }, promptCapabilities: { image: true }, mcpCapabilities: { http: true } } } });
     case 'session/new': {

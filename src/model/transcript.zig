@@ -33,6 +33,8 @@ pub const Tool = struct {
     /// in the arena until the session went: 140 MB for 100 KB of a test
     /// run's output, sent in 2000 updates.
     out: std.ArrayList(u8) = .empty,
+    /// A command's exit code, once it said.
+    exit: ?i64 = null,
     diff: ?proto.Diff = null,
     location: ?[]const u8 = null,
     /// What a subagent this call started did: its words, thoughts and calls.
@@ -371,7 +373,7 @@ pub const Thread = struct {
     fn addTool(th: *Thread, list: *std.ArrayList(Item), call: proto.ToolCall) void {
         // A call the agent sends again replaces itself.
         if (th.findTool(call.id)) |old| {
-            th.changeTool(old, .{ .id = call.id, .status = call.status, .title = call.title, .kind = call.kind, .input = call.input, .diff = call.diff, .output = call.output, .location = call.location });
+            th.changeTool(old, .{ .id = call.id, .status = call.status, .title = call.title, .kind = call.kind, .input = call.input, .diff = call.diff, .output = call.output, .location = call.location, .term = call.term });
             return;
         }
         const tool = th.a().create(Tool) catch return;
@@ -386,6 +388,7 @@ pub const Thread = struct {
             .location = if (call.location) |l| th.a().dupe(u8, l) catch null else null,
         };
         th.setOutput(tool, call.output orelse "");
+        if (call.term) |x| th.termOutput(tool, x);
         list.append(th.a(), .{ .tool = tool }) catch return;
         th.calls.put(th.a(), tool.id, tool) catch {};
     }
@@ -430,6 +433,8 @@ pub const Thread = struct {
         };
         if (ch.input) |v| tool.input = json.clone(th.a(), v) catch tool.input;
         if (ch.output) |o| th.setOutput(tool, o);
+        if (ch.term) |x| th.termOutput(tool, x);
+        if (ch.exit) |e| tool.exit = e;
         if (ch.diff) |_| tool.diff = th.cloneDiff(ch.diff);
         if (ch.location) |l| tool.location = if (tool.location) |old| th.same(old, l) else th.a().dupe(u8, l) catch null;
     }
@@ -447,6 +452,16 @@ pub const Thread = struct {
         if (std.mem.eql(u8, tool.output, text)) return;
         tool.out.clearRetainingCapacity();
         tool.out.appendSlice(th.a(), text) catch return;
+        tool.output = tool.out.items;
+    }
+
+    /// A command's output as its terminal sends it: what came since, added
+    /// to what it had (the agent sends only that, however long the command
+    /// runs), or all of it.
+    fn termOutput(th: *Thread, tool: *Tool, x: proto.Term) void {
+        if (!x.append) return th.setOutput(tool, x.data);
+        if (x.data.len == 0) return;
+        tool.out.appendSlice(th.a(), x.data) catch return;
         tool.output = tool.out.items;
     }
 
@@ -669,4 +684,23 @@ test "a call's output sent again and again is kept once" {
     try testing.expectEqualStrings(out.items, th.findTool("t1").?.output);
     // A copy each time took over a hundred megabytes for this.
     try testing.expect(th.arena.queryCapacity() < 4 * out.items.len + (64 << 10));
+}
+
+test "a command's output comes in pieces as it runs" {
+    var th: Thread = .init(testing.allocator);
+    defer th.deinit();
+    _ = th.begin("run the tests", 0);
+    th.apply(.{ .tool_call = .{ .id = "b1", .name = "Bash", .title = "npm test", .kind = "execute", .status = "in_progress" } }, 0);
+    th.apply(.{ .tool_change = .{ .id = "b1", .term = .{ .data = "PASS a\n", .append = true } } }, 0);
+    th.apply(.{ .tool_change = .{ .id = "b1", .term = .{ .data = "FAIL b\n", .append = true } } }, 0);
+    const tool = th.findTool("b1").?;
+    try testing.expectEqualStrings("PASS a\nFAIL b\n", tool.output);
+    // The result: the rest, how it ended; its content (a terminal) no text.
+    th.apply(.{ .tool_change = .{ .id = "b1", .term = .{ .data = "1 failed\n", .append = true } } }, 1);
+    th.apply(.{ .tool_change = .{ .id = "b1", .status = "failed", .exit = 1 } }, 1);
+    try testing.expectEqualStrings("PASS a\nFAIL b\n1 failed\n", tool.output);
+    try testing.expectEqual(@as(i64, 1), tool.exit.?);
+    // All of it, sent again in place of what it had.
+    th.apply(.{ .tool_change = .{ .id = "b1", .term = .{ .data = "done\n", .append = false } } }, 1);
+    try testing.expectEqualStrings("done\n", tool.output);
 }

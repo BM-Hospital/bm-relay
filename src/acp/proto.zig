@@ -31,6 +31,16 @@ pub const ToolCall = struct {
     output: ?[]const u8 = null,
     /// The first file it names, from its locations.
     location: ?[]const u8 = null,
+    /// A command's output, as a terminal shows it (`_meta.terminal_output`).
+    term: ?Term = null,
+};
+
+/// What a command printed, from the terminal extension Claude Code's adapter
+/// speaks when the client says it takes it: what came since the last
+/// (`terminal_output_delta`, `append`), or all of it (`terminal_output`).
+pub const Term = struct {
+    data: []const u8,
+    append: bool,
 };
 
 /// A change to a call: only what the agent sent is set.
@@ -43,7 +53,18 @@ pub const ToolChange = struct {
     diff: ?Diff = null,
     output: ?[]const u8 = null,
     location: ?[]const u8 = null,
+    term: ?Term = null,
+    /// How the command ended (`_meta.terminal_exit`), when it says.
+    exit: ?i64 = null,
 };
+
+/// A command's output among a call's `_meta`, if it has some.
+fn termOf(u: ?Value) ?Term {
+    const meta = json.get(u, "_meta");
+    if (json.str(json.get(meta, "terminal_output_delta"), "data")) |d| return .{ .data = d, .append = true };
+    if (json.str(json.get(meta, "terminal_output"), "data")) |d| return .{ .data = d, .append = false };
+    return null;
+}
 
 pub const PlanEntry = struct {
     content: []const u8,
@@ -135,6 +156,8 @@ pub fn parseUpdate(a: std.mem.Allocator, u: ?Value) Update {
             .diff = if (parts != null) firstDiff(json.array(u, "content")) else null,
             .output = if (parts != null) joinText(a, json.array(u, "content")) else null,
             .location = firstLocation(u),
+            .term = termOf(u),
+            .exit = json.int(json.at(u, &.{ "_meta", "terminal_exit" }), "exit_code"),
         } };
     }
     if (eq(u8, kind, "session_info_update")) {
@@ -184,6 +207,7 @@ pub fn parseToolCall(a: std.mem.Allocator, call: ?Value) ToolCall {
         .diff = firstDiff(json.array(call, "content")),
         .output = joinText(a, json.array(call, "content")),
         .location = firstLocation(call),
+        .term = termOf(call),
     };
 }
 
@@ -509,4 +533,29 @@ test "thinking levels listed again as modes are not a mode" {
 test "notices are fx's notes, not text" {
     try std.testing.expect(isNotice("[context] skill catalog shortened\n"));
     try std.testing.expect(!isNotice("[x] done"));
+}
+
+test "a command's output as Claude Code's terminal sends it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    // As the command runs: what came since.
+    const run = try std.json.parseFromSliceLeaky(Value, aa,
+        \\{"sessionUpdate":"tool_call_update","toolCallId":"b1","_meta":{"terminal_output_delta":{"terminal_id":"b1","data":"PASS a.test.ts\n"}}}
+    , .{});
+    const r = parseUpdate(aa, run).tool_change;
+    try std.testing.expectEqualStrings("PASS a.test.ts\n", r.term.?.data);
+    try std.testing.expect(r.term.?.append);
+    try std.testing.expect(r.output == null and r.status == null);
+    // All of it again, then how it ended: the terminal in its content.
+    const all = try std.json.parseFromSliceLeaky(Value, aa,
+        \\{"sessionUpdate":"tool_call_update","toolCallId":"b1","_meta":{"terminal_output":{"terminal_id":"b1","data":"x\n"}}}
+    , .{});
+    try std.testing.expect(!parseUpdate(aa, all).tool_change.term.?.append);
+    const end = try std.json.parseFromSliceLeaky(Value, aa,
+        \\{"sessionUpdate":"tool_call_update","toolCallId":"b1","status":"failed","content":[{"type":"terminal","terminalId":"b1"}],"_meta":{"claudeCode":{"toolName":"Bash"},"terminal_exit":{"terminal_id":"b1","exit_code":2,"signal":null}}}
+    , .{});
+    const e = parseUpdate(aa, end).tool_change;
+    try std.testing.expectEqual(@as(i64, 2), e.exit.?);
+    try std.testing.expect(e.output == null and e.term == null);
 }

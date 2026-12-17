@@ -308,3 +308,59 @@ test "a session whose turns were let go loads them again as it opens" {
     try std.testing.expect(std.mem.indexOf(u8, log, "session/load") != null);
     try std.testing.expect(std.mem.indexOf(u8, log, "session/resume") == null);
 }
+
+fn asks(s: *state.Session) bool {
+    return s.permission != null;
+}
+
+fn answered(s: *state.Session) bool {
+    return s.thread.turns.items.len > 0 and !s.thread.running() and s.queue.items.len == 0;
+}
+
+test "a command's output comes in pieces from an agent told the client takes them" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir_path = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir_path);
+    const mock = try std.Io.Dir.cwd().realPathFileAlloc(io, "tools/mock-acp.mjs", gpa);
+    defer gpa.free(mock);
+
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    // Its command names Claude Code's adapter: the app says it takes the
+    // terminal's deltas, as it says to that adapter.
+    a.store.setAgents(&.{.{ .id = "mock", .name = "Mock", .command = &.{ "node", mock, "claude-agent-acp" } }});
+    a.store.data.mute = true; // no window to tell
+    const ws = a.workspaces.items[0];
+    gpa.free(ws.path);
+    ws.path = try gpa.dupe(u8, dir_path);
+    ws.name = std.fs.path.basename(ws.path);
+
+    const s = state.Session.create(gpa, 1, "mock");
+    try ws.sessions.append(gpa, s);
+    a.active = s;
+    agent.connect(a, s, ws, .new);
+    if (s.conn == null) return error.SkipZigTest; // no node
+    try untilOpen(s);
+    try std.testing.expect(turns.submit(a, "check the status"));
+    try until(s, asks);
+    agent.answerPermission(a, s, "allow_once");
+    try until(s, answered);
+    try std.testing.expect(s.err == null);
+    var it = s.thread.calls.valueIterator();
+    const run = while (it.next()) |x| {
+        if (std.mem.eql(u8, x.*.kind, "execute")) break x.*;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("completed", run.status);
+    try std.testing.expectEqualStrings(" M README.md\n\x1b[31m?? notes.md\x1b[0m\n?? todo.md\n", run.output);
+    try std.testing.expectEqual(@as(i64, 0), run.exit.?);
+    if (s.conn) |c| c.stop();
+    s.conn = null;
+    rpc.settle(io, 5000);
+    jobs.drain(io, 10);
+    flush();
+}

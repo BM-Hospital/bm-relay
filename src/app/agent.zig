@@ -125,8 +125,14 @@ fn greet(conn: *rpc.Conn, command: []const []const u8, cb: rpc.Callback) void {
     // Subagents shown: Codex's adapter then sends what they do, as sessions
     // of their own. Claude Code's would hide its Task calls in that form;
     // without it, it stamps a subagent's updates with the call instead.
+    //
+    // Claude Code's adapter sends a command's output as it runs, as what came
+    // since (`terminal_output_delta`), when told the client takes it: the
+    // output shows while the command runs, and each update carries only what
+    // is new rather than all of it again.
+    const term = .{ .terminal_output = true, .terminal_output_delta = true };
     if (runsClaudeCode(command))
-        conn.request("initialize", .{ .protocolVersion = 1, .clientCapabilities = .{ .fs = fs, .terminal = false }, .clientInfo = info }, cb)
+        conn.request("initialize", .{ .protocolVersion = 1, .clientCapabilities = .{ .fs = fs, .terminal = false, ._meta = term }, .clientInfo = info }, cb)
     else
         conn.request("initialize", .{ .protocolVersion = 1, .clientCapabilities = .{ .fs = fs, .terminal = false, .subagents = .{} }, .clientInfo = info }, cb);
 }
