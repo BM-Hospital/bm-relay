@@ -436,7 +436,8 @@ fn worked(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn) void 
     const col = ui.div(c).column().wFull().gap(8);
     defer col.end();
     {
-        const head = ui.div(c).row().h(24).gap(6).itemsCenter().control();
+        // A button, not a line of words: a pill as the pointer comes on it.
+        const head = ui.div(c).row().h(26).px(8).gap(6).itemsCenter().rounded(6).hover(t.alpha_100).control();
         var buf: [32]u8 = undefined;
         const is_timed = timed(a, turn);
         ui.text(c, if (is_timed) c.print("Worked for {s}", .{transcript.duration(&buf, turn.elapsed(a.now()))}) else "Worked", .{ .size = 13, .color = tone });

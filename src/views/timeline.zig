@@ -310,7 +310,7 @@ fn tip(c: *ui.Context, anchor: ui.Interaction, words: []const u8) void {
 fn thought(a: *App, c: *ui.Context, s: *Session, turn: usize, at: usize, body: []const u8, open: bool, above: bool, below: bool) void {
     const col = ui.div(c).column().wFull();
     defer col.end();
-    const row = ui.div(c).row().wFull().h(30).gap(10).control();
+    const row = ui.div(c).row().wFull().h(30).gap(10).rounded(6).hover(t.alpha_100).control();
     {
         const g = gutterOpen(c, above);
         comp.icon(c, "ellipsis", .{ .size = 14, .color = t.purple_900.alpha(0.8) });
@@ -505,7 +505,8 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
     const deleg = agents.isAgent(x);
     const watched = deleg and agents.watching(a, s, x);
     const row = ui.div(c).row().wFull().h(30).gap(10).rounded(6);
-    if (group != null or deleg) _ = row.control();
+    // What opens shows it as the pointer comes on it.
+    if (group != null or deleg) _ = row.control().hover(t.alpha_100);
     const hot = row.hovered();
     if (watched) _ = row.bg(t.alpha_100);
     {
