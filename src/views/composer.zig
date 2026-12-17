@@ -200,7 +200,12 @@ fn card(a: *App, c: *ui.Context) void {
         "Reply, or type @ for files and / for skills") else "Describe a change. @ to mention files, / for skills";
     const r = ui.textArea(c, &a.composer, .{ .lines = .{ 1, 12 }, .placeholder = hint, .bare = true, .size = 14, .decor = @import("composer_decor.zig").of(a) });
     if (r.changed) draft.updatePicker(a);
-    if (a.store.data.snow) fx.typed(&a.snow, if (box.interaction().rect) |rect| rect.w else 0, a.composer.len());
+    if (a.store.data.snow) {
+        // The caret as the text area laid it out: the puff rises over it.
+        const rect = box.interaction().rect;
+        const caret: ?f32 = if (c.focused_text) |ft| (if (ft.id == a.composer.id) (if (rect) |b| ft.caret_rect.x - b.x else null) else null) else null;
+        fx.typed(&a.snow, if (rect) |b| b.w else 0, a.composer.len(), caret);
+    }
     // Nothing else holds the keyboard: the draft takes it.
     if (c.focus == 0 and a.composer.id != 0 and a.dialog == null and !a.viewer.overlay.open and !a.palette.open) c.focus = a.composer.id;
     if (box.clicked() and !focused) c.focus = a.composer.id;

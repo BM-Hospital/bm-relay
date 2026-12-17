@@ -244,15 +244,23 @@ pub const Snow = struct {
     }
 };
 
-/// Notes the draft, now `len` long, on a card `w` points wide: a key typed
-/// throws a puff where the draft ends; a draft emptied at once, sent, more.
-pub fn typed(s: *Snow, w: f32, len: usize) void {
-    if (len > s.len) s.puff(w, caret(len), false) else if (len == 0 and s.len > 0) s.puff(w, 0.5, true);
+/// Notes the draft, now `len` long, on a card `w` points wide, its caret
+/// `caret_x` points from the card's left: a key typed throws a puff over
+/// the caret (or, not knowing it, where the draft's end would be); a draft
+/// emptied at once, sent, more, from the middle.
+pub fn typed(s: *Snow, w: f32, len: usize, caret_x: ?f32) void {
+    if (len > s.len) s.puff(w, if (caret_x) |x| along(w, x) else guess(len), false) else if (len == 0 and s.len > 0) s.puff(w, 0.5, true);
     s.len = len;
 }
 
+/// How far along the drift `x` points from the card's left is, 0 to 1.
+fn along(w: f32, x: f32) f32 {
+    const left = corner + 4;
+    return std.math.clamp((x - left) / @max(40, w - 2 * left), 0.06, 0.94);
+}
+
 /// Where along the drift the draft's end is, near enough.
-fn caret(len: usize) f32 {
+fn guess(len: usize) f32 {
     return std.math.clamp(0.06 + @as(f32, @floatFromInt(len)) * 0.0075, 0.06, 0.94);
 }
 
@@ -448,12 +456,16 @@ test "a key throws a puff of snow, a draft sent more, and they settle" {
     var s: Snow = .{};
     s.step(600, 1);
     try std.testing.expect(!s.busy());
-    typed(&s, 600, 1);
+    typed(&s, 600, 1, null);
     try std.testing.expectEqual(@as(usize, 6), s.n_puffs);
+    // Not knowing the caret: where the draft's end would be; knowing it, over it.
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0675), s.flashes[0].u, 0.001);
+    typed(&s, 600, 2, 300);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), s.flashes[1].u, 0.001);
     try std.testing.expect(s.busy());
     // Emptied at once, as a draft sent: a bigger puff, from the middle.
-    typed(&s, 600, 0);
-    try std.testing.expectEqual(@as(usize, 6 + 18), s.n_puffs);
+    typed(&s, 600, 0, null);
+    try std.testing.expectEqual(@as(usize, 6 + 6 + 18), s.n_puffs);
     var now: f64 = 1;
     while (now < 3) : (now += 0.04) s.step(600, now);
     try std.testing.expect(!s.busy());
