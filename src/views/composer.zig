@@ -352,9 +352,10 @@ fn attachments(a: *App, c: *ui.Context) void {
         // Keyed by its bytes: every pasted picture is named "Pasted image",
         // and a key is decoded once, so a name showed the first one pasted.
         {
-            const fit = ui.div(c).w(56).h(56).center().rounded(10).bg(t.alpha_100);
+            // Filled, its middle shown: no bars above and below a wide one.
+            const fit = ui.div(c).w(56).h(56).center().rounded(10).clip().bg(t.alpha_100).border(t.line);
             defer fit.end();
-            _ = viewer.thumbnail(a, c, c.print("draft:{x}:{d}", .{ @intFromPtr(img.bytes.ptr), img.bytes.len }), img.bytes, 56, 8);
+            _ = viewer.cover(a, c, c.print("draft:{x}:{d}", .{ @intFromPtr(img.bytes.ptr), img.bytes.len }), img.bytes, 56);
         }
         {
             const x = ui.div(c).absolute().offset(40, -6).w(22).h(22).center().rounded(11).bg(t.gray_100).opacity(if (hot) 1 else 0);

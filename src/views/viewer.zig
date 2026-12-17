@@ -35,6 +35,27 @@ pub fn thumbnail(a: *App, c: *ui.Context, key: []const u8, bytes: []const u8, si
     return true;
 }
 
+/// A picture filling a `side` square: as large as it must be to cover it,
+/// centred, its overflow clipped by the box it is in. Shown large on a click.
+pub fn cover(a: *App, c: *ui.Context, key: []const u8, bytes: []const u8, side: f32) bool {
+    const own = ui.imageSize(c, key, bytes) orelse return false;
+    if (own.w <= 0 or own.h <= 0) return false;
+    const k = @max(side / own.w, side / own.h);
+    const from = c.nodes.items.len;
+    if (!ui.image(c, .{ .key = key, .bytes = bytes, .size = .{ .w = own.w * k, .h = own.h * k } })) return false;
+    // Not through `clickable`: it would shrink the picture to its box's width.
+    for (from..c.nodes.items.len) |i| if (c.nodes.items[i].content == .image) {
+        const it = c.interact(@intCast(i), .{});
+        if (it.hovered) c.cursor = .hand;
+        if (it.clicked) {
+            open(a, bytes);
+            c.changed = true;
+        }
+        break;
+    };
+    return true;
+}
+
 /// The pictures among the boxes built since `from` (what `ui.markdown`
 /// made): no wider than the box they are in, and shown large by a click.
 pub fn clickable(a: *App, c: *ui.Context, from: usize) void {

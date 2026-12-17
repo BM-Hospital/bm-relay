@@ -341,6 +341,11 @@ fn drawFrozen(f: Frozen, p: *ui.Painter) void {
         const x0 = if (side < 0) @as(f32, 3) else f.w - 3;
         const inward = -side;
         const hue = if (side < 0) purple else blush;
+        // Kept to the corner, inside the card's padding: what lies in the
+        // card (a file, a picture) is not frosted over.
+        p.save();
+        p.clipRect(.{ .x = if (side < 0) 0 else f.w - 16, .y = foot, .w = 16, .h = 16 });
+        defer p.restore();
         glow(p, x0 + inward, foot + 2, @min(48, (f.h - foot) * 0.58), hue.mix(.white, 0.42), 0.14 * k);
         const needle = hue.mix(.white, 0.52);
         for (0..9) |_| {
