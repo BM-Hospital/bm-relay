@@ -119,6 +119,8 @@ pub const App = struct {
     watch: ?@import("../views/agents.zig").Watch = null,
     /// The subagents' list keeps the finished ones folded.
     agents_folded: bool = false,
+    /// The band of waves over the composer.
+    waves: @import("../design/fx.zig").Waves = .{},
     /// The sidebar's edge being dragged: saved as it is let go.
     sidebar_dragged: bool = false,
     first_prompt: ?[]u8 = null,

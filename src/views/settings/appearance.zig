@@ -41,6 +41,18 @@ fn choices(a: *App, c: *ui.Context) void {
         for (look.sizes, &names) |s, *n| n.* = s[1];
         if (segmented(c, &names, look.sizeIndex(a))) |i| look.setTextSize(a, look.sizes[i][0]);
     }
+    rows.sep(c, 16);
+    {
+        const r = rows.row(c);
+        defer r.end();
+        rows.rowText(c, "Motion", "A ring turns round a folder while it works; waves over the composer swell as you type");
+        const on = a.store.data.motion;
+        if (segmented(c, &.{ "On", "Off" }, if (on) 0 else 1)) |i| if ((i == 0) != on) {
+            a.store.data.motion = i == 0;
+            a.store.save();
+            a.redraw();
+        };
+    }
 }
 
 /// Buttons side by side, one of them chosen: the one pressed, if any.

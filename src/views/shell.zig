@@ -8,6 +8,7 @@ const state = @import("../app/state.zig");
 const sessions = @import("../app/sessions.zig");
 const format = @import("../app/format.zig");
 const t = @import("../design/tokens.zig");
+const fx = @import("../design/fx.zig");
 const k = @import("../design/components.zig");
 const palette = @import("palette.zig");
 const changes = @import("changes.zig");
@@ -166,7 +167,7 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
         const hi = head.interaction();
         _ = head.hover(t.alpha_100);
         if (hi.hovered) c.cursor = .hand;
-        folderMark(c, w.name, current);
+        folderMark(c, w.name, current, a.store.data.motion and working(w));
         clipped(c, w.name, .{ .size = 13, .weight = .semibold, .color = if (current) t.gray_1000 else t.gray_900 });
         // Its count, or on hover a new session in it and the fold: the
         // plus is always built, a box that came and went would move the ids
@@ -232,12 +233,24 @@ fn markColor(name: []const u8) ui.Color {
 
 /// A folder's mark: the first letter of its name on its colour, brighter
 /// for the folder the open session is in.
-fn folderMark(c: *ui.Context, name: []const u8, current: bool) void {
+/// A ring turns round it while one of the folder's sessions works.
+fn folderMark(c: *ui.Context, name: []const u8, current: bool, on: bool) void {
     const hue = markColor(name);
+    const r = fx.ring(c, 20, 5, on);
+    defer r.end();
+    // Solid under its colour: the ring shows round it, not through it.
+    const base = ui.div(c).w(20).h(20).rounded(5).bg(t.background_200);
+    defer base.end();
     const b = ui.div(c).w(20).h(20).center().rounded(5).bg(hue.alpha(if (current) 0.26 else 0.16));
     defer b.end();
     const letter: u8 = if (name.len > 0) std.ascii.toUpper(name[0]) else '?';
     ui.text(c, c.print("{c}", .{letter}), .{ .size = 11, .weight = .bold, .color = hue });
+}
+
+/// Whether any of the folder's sessions works.
+fn working(w: *const Workspace) bool {
+    for (w.sessions.items) |s| if (statusOf(s) == .running) return true;
+    return false;
 }
 
 /// Opens a folder where the system shows files.

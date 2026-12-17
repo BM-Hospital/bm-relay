@@ -173,6 +173,7 @@ test {
     _ = @import("views/stream_bench_test.zig");
     _ = @import("app/storage.zig");
     _ = @import("design/components.zig");
+    _ = @import("design/fx.zig");
     _ = @import("views/changes.zig");
     _ = @import("views/palette.zig");
     _ = @import("views/diff.zig");
