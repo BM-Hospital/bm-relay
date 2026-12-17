@@ -349,24 +349,22 @@ fn drawFrozen(f: Frozen, p: *ui.Painter) void {
         const x0 = if (side < 0) @as(f32, 3) else f.w - 3;
         const inward = -side;
         const hue = if (side < 0) purple else blush;
-        // Kept to the corner, inside the card's padding: what lies in the
-        // card (a file, a picture) is not frosted over.
-        p.save();
-        p.clipRect(.{ .x = if (side < 0) 0 else f.w - 16, .y = foot, .w = 16, .h = 16 });
-        defer p.restore();
-        glow(p, x0 + inward, foot + 2, @min(48, (f.h - foot) * 0.58), hue.mix(.white, 0.42), 0.14 * k);
+        // Small enough to fade out within the card's padding: what lies in
+        // the card (a file, a picture) is not frosted over, and nothing is
+        // cut off along a straight edge.
+        glow(p, x0 + inward * 3, foot + 3, 13, hue.mix(.white, 0.42), 0.16 * k);
         const needle = hue.mix(.white, 0.52);
         for (0..9) |_| {
             const d = std.math.pow(f32, rand(&seed), 1.35);
-            const x = x0 + inward * d * 18;
-            const y = foot + 2 + (1 - d * 0.4) * rand(&seed) * @min(30, (f.h - foot) * 0.42);
-            const len = 6 + rand(&seed) * 14;
+            const x = x0 + inward * d * 6;
+            const y = foot + 2 + (1 - d * 0.4) * rand(&seed) * 7;
+            const len = 3 + rand(&seed) * 5;
             const ang = (if (inward > 0) @as(f32, 0.42) else std.math.pi - 0.42) + (rand(&seed) - 0.5) * 1.15;
             const x1 = x + @cos(ang) * len;
             const y1 = y + @sin(ang) * len;
-            const al = (0.07 + rand(&seed) * 0.09) * (1 - d * 0.45) * k;
-            p.line(x, y, x1, y1, 0.5 + rand(&seed) * 0.4, needle.alpha(al));
-            if (len > 12) {
+            const al = (0.1 + rand(&seed) * 0.1) * (1 - d * 0.45) * k;
+            p.line(x, y, x1, y1, 0.5 + rand(&seed) * 0.3, needle.alpha(al));
+            if (len > 6) {
                 const mx = x + (x1 - x) * 0.55;
                 const my = y + (y1 - y) * 0.55;
                 const b = ang + @as(f32, if (rand(&seed) < 0.5) 0.55 else -0.55);
@@ -374,10 +372,10 @@ fn drawFrozen(f: Frozen, p: *ui.Painter) void {
             }
         }
         const crumb = hue.mix(.white, 0.65);
-        for (0..14) |_| {
-            const d = std.math.pow(f32, rand(&seed), 1.6) * 34;
+        for (0..10) |_| {
+            const d = std.math.pow(f32, rand(&seed), 1.6) * 12;
             const ang = if (inward > 0) rand(&seed) * std.math.pi * 0.48 else std.math.pi - rand(&seed) * std.math.pi * 0.48;
-            p.fillCircle(x0 + @cos(ang) * d, foot + 2 + @sin(ang) * d * 0.9, 0.45 + rand(&seed) * 0.65, .color(crumb.alpha((0.06 + rand(&seed) * 0.1) * (1 - d / 38) * k)));
+            p.fillCircle(x0 + @cos(ang) * d, foot + 2 + @sin(ang) * d * 0.9, 0.4 + rand(&seed) * 0.5, .color(crumb.alpha((0.08 + rand(&seed) * 0.1) * (1 - d / 14) * k)));
         }
     }
     p.restore();
