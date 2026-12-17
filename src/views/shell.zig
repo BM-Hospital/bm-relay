@@ -151,17 +151,18 @@ fn listedCount(w: *const Workspace) usize {
 /// then its sessions, indented along a guide line.
 fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
     c.keyed(w);
-    const col = ui.div(c).column().wFull().gap(2).pt(if (wi == 0) 16 else 10);
+    // Folders close together: a folded one is its row and a line.
+    const col = ui.div(c).column().wFull().gap(2).pt(if (wi == 0) 10 else 4);
     defer col.end();
     if (wi > 0) {
-        const line = ui.div(c).wFull().px(8).pb(8);
+        const line = ui.div(c).wFull().px(8).pb(4);
         defer line.end();
         k.hairline(c);
     }
     const total = listedCount(w);
     const current = a.folder == wi;
     {
-        const head = ui.div(c).row().wFull().h(34).pl(6).pr(4).gap(8).itemsCenter().rounded(6).control();
+        const head = ui.div(c).row().wFull().h(30).pl(6).pr(4).gap(8).itemsCenter().rounded(6).control();
         const hi = head.interaction();
         _ = head.hover(t.alpha_100);
         if (hi.hovered) c.cursor = .hand;

@@ -19,7 +19,9 @@ const App = app_mod.App;
 const Session = state.Session;
 
 pub fn draw(a: *App, c: *ui.Context) void {
-    const outer = ui.div(c).column().wFull().px(40).pb(20).pt(4).itemsCenter();
+    // Close to the panel's foot; a little room above, so the thread's last
+    // line ends clear of it rather than at its edge.
+    const outer = ui.div(c).column().wFull().px(40).pb(10).pt(8).itemsCenter();
     defer outer.end();
     const col = ui.div(c).column().wFull().maxW(t.column).gap(6);
     defer col.end();
