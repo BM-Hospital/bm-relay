@@ -268,7 +268,7 @@ fn thought(a: *App, c: *ui.Context, s: *Session, turn: usize, at: usize, body: [
         gutterClose(c, g, below);
     }
     {
-        const r = ui.div(c).row().grow().w(0).gap(8).itemsCenter().clip();
+        const r = ui.div(c).row().grow().w(0).hFull().gap(8).itemsCenter().clip();
         defer r.end();
         ui.text(c, "Thought", .{ .size = 13, .color = t.gray_700 });
         if (!open) ui.text(c, tools.firstLine(body), .{ .size = 13, .color = t.gray_700 });
@@ -419,7 +419,8 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
         gutterClose(c, g, below);
     }
     {
-        const r = ui.div(c).row().grow().w(0).gap(8).itemsCenter();
+        // As tall as the row, so the words sit level with the step's mark.
+        const r = ui.div(c).row().grow().w(0).hFull().gap(8).itemsCenter();
         defer r.end();
         ui.text(c, words[0], .{ .size = 13, .color = tone });
         {
