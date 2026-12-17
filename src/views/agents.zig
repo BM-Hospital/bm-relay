@@ -1,7 +1,8 @@
-//! A subagent watched beside the session: its name, how it is doing, the
-//! task it was handed, its own log as it works (following its end), and
-//! its report once done. Opened from its step in the work log, in the
-//! changes panel's place; chips switch between the subagents of the turn.
+//! The session's subagents beside it, in the changes panel's place: a list
+//! of them, those at work first and the finished folded under, opened from
+//! the pill under the thread; and one watched: its name, how it is doing,
+//! the task it was handed, its own log as it works (following its end), and
+//! its report once done, opened from the list or from its step.
 const std = @import("std");
 const ui = @import("myzig").ui;
 const app_mod = @import("../app/app.zig");
@@ -16,7 +17,8 @@ const App = app_mod.App;
 const Session = state.Session;
 const Tool = transcript.Tool;
 
-/// Which call's subagent is watched: its session, and the call's id.
+/// Which call's subagent is watched: its session, and the call's id; no
+/// id for the list of them all.
 pub const Watch = struct {
     session: u64,
     buf: [128]u8 = undefined,
@@ -30,6 +32,22 @@ pub const Watch = struct {
 /// Whether `x` hands work to a subagent, whose log can be watched.
 pub fn isAgent(x: *const Tool) bool {
     return tools.delegated(x) != null or std.mem.eql(u8, x.name, "subagent_session");
+}
+
+/// The list of the session's subagents; again while it shows, closes.
+pub fn openList(a: *App, s: *Session) void {
+    if (a.watch) |w| if (w.session == s.key and w.len == 0) return close(a);
+    a.watch = .{ .session = s.key };
+    a.redraw();
+}
+
+/// The session the panel shows subagents of, if it is the one shown.
+pub fn shown(a: *App) ?*Session {
+    const w = a.watch orelse return null;
+    const s = a.active orelse return null;
+    if (s.key != w.session) return null;
+    if (w.len > 0 and s.thread.findTool(w.id()) == null) return null;
+    return s;
 }
 
 /// Watches `x`'s subagent; again on the one watched, closes.
@@ -56,7 +74,7 @@ pub fn watching(a: *const App, s: *const Session, x: *const Tool) bool {
 pub fn target(a: *App) ?struct { s: *Session, x: *Tool } {
     const w = a.watch orelse return null;
     const s = a.active orelse return null;
-    if (s.key != w.session) return null;
+    if (s.key != w.session or w.len == 0) return null;
     const x = s.thread.findTool(w.id()) orelse return null;
     return .{ .s = s, .x = x };
 }
@@ -83,24 +101,151 @@ fn holds(x: *const Tool, id: []const u8) bool {
     return false;
 }
 
-/// The subagents of the session's last turn, the watched one among them.
-fn others(ar: std.mem.Allocator, s: *Session, watched: *Tool) []*Tool {
+/// The subagents the session's turns handed work to, the newest first.
+pub fn all(ar: std.mem.Allocator, s: *Session) []*Tool {
     var out: std.ArrayList(*Tool) = .empty;
-    if (s.thread.last()) |turn| for (turn.items.items) |it| if (it == .tool and isAgent(it.tool)) out.append(ar, it.tool) catch {};
-    for (out.items) |x| if (x == watched) return out.items;
-    out.insert(ar, 0, watched) catch {};
+    var i = s.thread.turns.items.len;
+    while (i > 0) : (i -= 1) {
+        const items = s.thread.turns.items[i - 1].items.items;
+        var k = items.len;
+        while (k > 0) : (k -= 1) if (items[k - 1] == .tool and isAgent(items[k - 1].tool)) out.append(ar, items[k - 1].tool) catch {};
+    }
     return out.items;
 }
 
+/// Whether `x` works still, or waits on an answer.
+fn busy(s: *const Session, x: *const Tool) bool {
+    if (asking(s)) |id| if (holds(x, id)) return true;
+    return tools.live(x);
+}
+
+/// How many of the session's last turn's subagents there are, and how many
+/// work still: what the pill under the thread says.
+pub fn counts(s: *Session) struct { all: usize, busy: usize, waiting: bool } {
+    var n: usize = 0;
+    var b: usize = 0;
+    var waiting = false;
+    const turn = s.thread.last() orelse return .{ .all = 0, .busy = 0, .waiting = false };
+    for (turn.items.items) |it| if (it == .tool and isAgent(it.tool)) {
+        n += 1;
+        if (busy(s, it.tool)) b += 1;
+        if (asking(s)) |id| if (holds(it.tool, id)) {
+            waiting = true;
+        };
+    };
+    return .{ .all = n, .busy = b, .waiting = waiting };
+}
+
+/// Under the thread while its last turn handed work to subagents: how many
+/// work, or that they are done; pressed, the list of them beside.
+pub fn pill(a: *App, c: *ui.Context, s: *Session) void {
+    const n = counts(s);
+    if (n.all == 0) return;
+    const on = if (a.watch) |w| w.session == s.key else false;
+    const tone = if (n.waiting) t.amber_700 else if (n.busy > 0) t.blue_900 else t.gray_900;
+    const b = ui.div(c).row().h(28).px(10).gap(7).itemsCenter().rounded(8).bg(tone.alpha(if (on) 0.18 else 0.1)).hover(tone.alpha(0.18)).control();
+    if (n.waiting) comp.dot(c, tone) else if (n.busy > 0) comp.spinnerIn(c, 12, tone) else comp.icon(c, "user", .{ .size = 13, .color = tone });
+    const plural = if (n.all == 1) "" else "s";
+    const words = if (n.waiting)
+        c.print("A subagent waits for you", .{})
+    else if (n.busy > 0)
+        c.print("{d} subagent{s} working", .{ n.busy, if (n.busy == 1) "" else "s" })
+    else
+        c.print("{d} subagent{s} done", .{ n.all, plural });
+    ui.text(c, words, .{ .size = 13, .weight = .medium, .color = tone });
+    b.end();
+    if (b.hovered()) c.cursor = .hand;
+    ui.tooltip(c, b.interaction(), if (on) "Hide the subagents" else "Show the subagents");
+    if (comp.press(b)) openList(a, s);
+}
+
 pub fn draw(a: *App, c: *ui.Context) void {
+    const s = shown(a) orelse return close(a);
+    if (target(a) == null) return list(a, c, s);
+    watched(a, c);
+}
+
+/// Every subagent of the session: those at work, then those done, folded
+/// under how many.
+fn list(a: *App, c: *ui.Context, s: *Session) void {
+    const xs = all(c.alloc(), s);
+    {
+        const row = ui.div(c).row().wFull().h(44).pl(16).pr(10).gap(10).itemsCenter();
+        defer row.end();
+        comp.icon(c, "user", .{ .size = 14, .color = t.pink_900 });
+        {
+            const n = ui.div(c).row().grow().w(0).gap(10).itemsCenter().clip();
+            defer n.end();
+            ui.text(c, "Subagents", .{ .size = 13, .weight = .semibold });
+            ui.text(c, c.print("{d}", .{xs.len}), .{ .size = 12, .color = t.gray_700 });
+        }
+        if (comp.iconButton(c, "x", 14, "Close")) return close(a);
+    }
+    comp.hairline(c);
+    _ = c.open(.{ .direction = .column, .width = .fill, .grow = 1, .height = .{ .px = 0 }, .scroll = true, .gap = 6, .padding = .{ .left = 10, .right = 10, .top = 10, .bottom = 16 } }, null);
+    defer c.end();
+    var done: usize = 0;
+    for (xs) |x| {
+        if (busy(s, x)) item(a, c, s, x) else done += 1;
+    }
+    if (done == 0) return;
+    {
+        const head = ui.div(c).row().h(30).px(6).gap(6).itemsCenter().rounded(6).hover(t.alpha_100).control();
+        ui.text(c, c.print("Finished {d}", .{done}), .{ .size = 12, .weight = .medium, .color = t.gray_700 });
+        timeline.chevron(c, !a.agents_folded, t.gray_700);
+        head.end();
+        if (head.hovered()) c.cursor = .hand;
+        if (comp.press(head)) {
+            a.agents_folded = !a.agents_folded;
+            a.redraw();
+        }
+    }
+    if (a.agents_folded) return;
+    for (xs) |x| if (!busy(s, x)) item(a, c, s, x);
+}
+
+/// One subagent in the list: how it does, its name and task, its steps.
+fn item(a: *App, c: *ui.Context, s: *Session, x: *Tool) void {
+    c.keyed(x.id);
+    const lk = look(s, x);
+    const d = tools.delegated(x) orelse [2][]const u8{ x.title, "" };
+    const b = ui.div(c).row().wFull().h(48).px(12).gap(10).itemsCenter().rounded(8).bg(t.alpha_100.alpha(0.5)).border(t.line).hover(t.alpha_100).control();
+    {
+        const m = ui.div(c).w(14).h(14).center();
+        if (tools.live(x) and !std.mem.eql(u8, lk.label, "Waiting for you")) comp.spinnerIn(c, 12, lk.color) else comp.dot(c, lk.color);
+        m.end();
+    }
+    {
+        const col = ui.div(c).column().grow().w(0).gap(2).clip();
+        defer col.end();
+        ui.text(c, d[0], .{ .size = 13, .weight = .medium, .color = t.gray_1000 });
+        if (d[1].len > 0) ui.text(c, tools.firstLine(d[1]), .{ .size = 12, .color = t.gray_700 });
+    }
+    const steps = x.childCount();
+    ui.text(c, c.print("{d} step{s}", .{ steps, if (steps == 1) "" else "s" }), .{ .size = 12, .color = t.gray_700 });
+    if (!std.mem.eql(u8, lk.label, "Done")) ui.text(c, lk.label, .{ .size = 12, .weight = .medium, .color = lk.color });
+    comp.icon(c, "chevron-right", .{ .size = 12, .color = t.gray_700 });
+    b.end();
+    if (b.hovered()) c.cursor = .hand;
+    if (comp.press(b)) open(a, s, x);
+}
+
+/// Back to the list of the session's subagents.
+fn back(a: *App, s: *Session) void {
+    a.watch = .{ .session = s.key };
+    a.redraw();
+}
+
+fn watched(a: *App, c: *ui.Context) void {
     const w = target(a) orelse return close(a);
     const s = w.s;
     const x = w.x;
     const d = tools.delegated(x) orelse [2][]const u8{ x.title, "" };
     const lk = look(s, x);
     {
-        const row = ui.div(c).row().wFull().h(44).pl(16).pr(10).gap(10).itemsCenter();
+        const row = ui.div(c).row().wFull().h(44).pl(8).pr(10).gap(8).itemsCenter();
         defer row.end();
+        if (comp.iconButton(c, "chevron-left", 14, "All subagents")) return back(a, s);
         comp.icon(c, "user", .{ .size = 14, .color = t.pink_900 });
         {
             const n = ui.div(c).row().grow().w(0).gap(10).itemsCenter().clip();
@@ -112,7 +257,6 @@ pub fn draw(a: *App, c: *ui.Context) void {
         }
         if (comp.iconButton(c, "x", 14, "Close")) return close(a);
     }
-    chips(a, c, s, x);
     if (d[1].len > 0) {
         const task = ui.div(c).column().wFull().px(16).pb(10).gap(4);
         defer task.end();
@@ -146,25 +290,4 @@ fn status(c: *ui.Context, lk: Look, live: bool) void {
     defer chip.end();
     if (live) comp.spinnerIn(c, 10, lk.color) else comp.dot(c, lk.color);
     ui.text(c, lk.label, .{ .size = 11, .weight = .medium, .color = lk.color });
-}
-
-/// The turn's subagents, to switch between: a dot by how each is doing.
-fn chips(a: *App, c: *ui.Context, s: *Session, watched: *Tool) void {
-    const list = others(c.alloc(), s, watched);
-    if (list.len < 2) return;
-    _ = c.open(.{ .direction = .row, .width = .fill, .scroll = true, .wheel_with_shift = true, .scrollbar = false, .gap = 6, .padding = .{ .left = 16, .right = 16, .bottom = 10 } }, null);
-    defer c.end();
-    for (list) |x| {
-        c.keyed(x.id);
-        const on = x == watched;
-        const lk = look(s, x);
-        const b = ui.div(c).row().h(26).px(10).gap(6).itemsCenter().rounded(13).border(if (on) t.alpha_400 else t.alpha_200).control();
-        if (on) _ = b.bg(t.alpha_200) else _ = b.hover(t.alpha_100);
-        if (tools.live(x)) comp.spinnerIn(c, 10, lk.color) else comp.dot(c, lk.color);
-        const name = (tools.delegated(x) orelse [2][]const u8{ x.title, "" })[0];
-        ui.text(c, name, .{ .size = 12, .color = if (on) t.gray_1000 else t.gray_900 });
-        b.end();
-        if (b.hovered()) c.cursor = .hand;
-        if (!on and comp.press(b)) open(a, s, x);
-    }
 }

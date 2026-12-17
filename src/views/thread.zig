@@ -18,6 +18,7 @@ const git = @import("../host/git.zig");
 const t = @import("../design/tokens.zig");
 const comp = @import("../design/components.zig");
 const timeline = @import("timeline.zig");
+const agents = @import("agents.zig");
 const prompts = @import("prompts.zig");
 const composer = @import("composer.zig");
 const viewer = @import("viewer.zig");
@@ -186,6 +187,7 @@ fn tail(a: *App, c: *ui.Context, s: *Session, dimmed: bool) void {
         return;
     }
     if (s.opening and items.len > 0) loading(c, "Loading the session…");
+    agents.pill(a, c, s);
     if (s.permission) |p| prompts.permission(a, c, s, p);
     if (s.question(c.alloc())) |q| prompts.question(a, c, s, q.turn, q.q);
     if (s.err) |e| errorCard(a, c, s, e);

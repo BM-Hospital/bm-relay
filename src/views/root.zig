@@ -82,7 +82,7 @@ fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {
         defer side.end();
         thread.beside(a, c, b);
     }
-    const watched = agents.target(a) != null;
+    const watched = agents.shown(a) != null;
     if (a.watch != null and !watched) a.watch = null;
     if (watched or a.changes != null) {
         resizeHandle(a, c);
