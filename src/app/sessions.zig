@@ -238,7 +238,7 @@ pub fn newSessionIn(a: *App, w: *Workspace) void {
 fn show(a: *App, s: *Session) void {
     a.active = s;
     if (a.workspaceOf(s)) |w| a.folder = a.workspaceIndex(w);
-    a.to_end = true;
+    a.to_end = s.key;
 }
 
 pub fn select(a: *App, s: *Session) void {

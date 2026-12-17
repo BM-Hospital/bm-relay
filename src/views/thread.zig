@@ -33,15 +33,15 @@ pub fn draw(a: *App, c: *ui.Context, s: *Session) void {
     const box = ui.div(c).column().wFull().grow().h(0);
     defer box.end();
     // Scrolled from here (a prompt sent): to the end, following it again.
-    if (a.to_end) {
+    if (a.to_end == s.key) {
         const id = c.peekId(null);
         c.scroll_follow.put(c.gpa, id, true) catch {};
         _ = c.scroll_seen.remove(id);
-        a.to_end = false;
+        a.to_end = null;
     }
     const list_id = c.peekId(null);
     turnList(a, c, s, &s.rows, false, 40);
-    toEndButton(a, c, box, list_id);
+    toEndButton(a, c, s, box, list_id);
     selectionMenu(a, c, box);
 }
 
@@ -63,18 +63,23 @@ fn selectionMenu(a: *App, c: *ui.Context, box: ui.Div) void {
 }
 
 /// Scrolled up from the end, past a screen: a round arrow at the bottom
-/// takes the reader back to the newest message, and to following it.
-fn toEndButton(a: *App, c: *ui.Context, box: ui.Div, list_id: u64) void {
+/// takes the reader back to the newest message, and to following it. In
+/// the accent; amber while the agent waits on a question down there.
+fn toEndButton(a: *App, c: *ui.Context, s: *Session, box: ui.Div, list_id: u64) void {
     const rect = c.rects.get(c.node(box.index).id) orelse return;
     const offset = c.scroll.get(list_id) orelse return;
     const limit = c.scroll_limit.get(list_id) orelse return;
     if (limit - offset < @max(240, rect.h * 0.6)) return;
-    const b = ui.div(c).absolute().offset(rect.w / 2 - 18, rect.h - 52).w(36).h(36).center().rounded(18).bg(t.gray_100).border(t.alpha_400).shadow(t.shadow_pop).hover(t.gray_200).control();
-    comp.icon(c, "arrow-down", .{ .size = 16, .color = t.gray_1000 });
+    const asks = s.permission != null;
+    const ground = if (asks) t.amber_700 else t.blue_700;
+    const b = ui.div(c).absolute().offset(rect.w / 2 - 18, rect.h - 52).w(36).h(36).center().rounded(18).bg(ground).shadow(t.shadow_pop).control();
+    const hot = b.interaction().hovered;
+    if (hot) _ = b.bg(ground.mix(.hex(0xffffff), 0.12));
+    comp.icon(c, "arrow-down", .{ .size = 16, .color = if (asks) .hex(0x1a1100) else .hex(0xffffff) });
     b.end();
-    if (b.interaction().hovered) c.cursor = .hand;
+    if (hot) c.cursor = .hand;
     if (comp.press(b)) {
-        a.to_end = true;
+        a.to_end = s.key;
         a.redraw();
     }
 }

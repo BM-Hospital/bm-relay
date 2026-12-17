@@ -208,3 +208,52 @@ test "a long file name is cut in its middle and keeps its extension" {
     try std.testing.expect(std.mem.endsWith(u8, vi, "…"));
     try std.testing.expect(std.unicode.utf8ValidateSlice(vi));
 }
+
+test "a reader scrolled up stays there as the agent writes, and another session opens" {
+    const gpa = std.testing.allocator;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    const s = state.Session.create(gpa, 1, "x");
+    defer s.destroy();
+    const answer = "## Done\n\nI changed the report.\n\n- one\n- two\n- three\n";
+    for (0..40) |_| {
+        s.thread.apply(.{ .user_text = "fix the report" }, 0);
+        s.thread.apply(.{ .text = answer }, 0);
+    }
+    s.thread.settle(1);
+    s.thread.apply(.{ .user_text = "and the tests" }, 2);
+    var h: TH = .{ .a = a, .s = s };
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&h, TH.view), .{ .width = 900, .height = 600, .theme = t.theme(), .dark = true });
+    defer tester.deinit();
+    for (0..4) |_| tester.frame();
+    var ids = tester.ctx.scroll_limit.iterator();
+    var list: u64 = 0;
+    var most: f32 = 0;
+    while (ids.next()) |e| if (e.value_ptr.* > most) {
+        most = e.value_ptr.*;
+        list = e.key_ptr.*;
+    };
+    tester.moveTo(450, 300);
+    for (0..8) |_| tester.wheel(450, 300, 100);
+    tester.advance(1);
+    for (0..3) |_| tester.frame();
+    const read_at = tester.ctx.scroll.get(list).?;
+    try std.testing.expect(tester.ctx.scroll_limit.get(list).? - read_at > 400);
+    // The answer streams in, and another session is opened elsewhere.
+    for (0..20) |_| {
+        s.thread.apply(.{ .text = "More of the answer, a line at a time.\n\n" }, 3);
+        tester.frame();
+    }
+    a.to_end = 99;
+    for (0..3) |_| tester.frame();
+    try std.testing.expectEqual(read_at, tester.ctx.scroll.get(list).?);
+    try std.testing.expectEqual(@as(?u64, 99), a.to_end);
+    // A prompt the reader sends takes them to the end.
+    a.to_end = s.key;
+    for (0..4) |_| tester.frame();
+    try std.testing.expectEqual(@as(?u64, null), a.to_end);
+    try std.testing.expect(tester.ctx.scroll_limit.get(list).? - tester.ctx.scroll.get(list).? < 1);
+}

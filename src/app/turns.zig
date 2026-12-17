@@ -21,6 +21,8 @@ pub fn submit(a: *App, text_in: []const u8) bool {
     const starting = s.starting();
     if (!s.live() and !starting) return false;
     const text = std.mem.trim(u8, text_in, " \r\n\t");
+    // Sent by the reader: they go to the end, to see it.
+    a.to_end = s.key;
     const running = s.thread.running();
     if (text.len == 0 and a.attachments.items.len == 0) return !running and !starting and sendNext(a, s);
     const images = a.attachments.toOwnedSlice(a.gpa) catch return false;
@@ -148,7 +150,7 @@ pub fn resend(a: *App, s: *Session, index: usize, text: ?[]const u8) bool {
     const words = a.gpa.dupe(u8, text orelse turn.prompt.items) catch return false;
     defer a.gpa.free(words);
     const owned = images.toOwnedSlice(a.gpa) catch return false;
-    a.to_end = true;
+    a.to_end = s.key;
     return startTurn(a, s, std.mem.trim(u8, words, " \r\n\t"), owned);
 }
 
@@ -235,7 +237,6 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
     s.updated = a.now();
 
     conn.request("session/prompt", .{ .sessionId = id, .prompt = json.Value{ .array = blocks } }, .{ .ctx = Op.make(a, s), .func = prompted });
-    a.to_end = true;
     a.redraw();
     return true;
 }

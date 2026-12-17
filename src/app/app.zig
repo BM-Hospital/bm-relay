@@ -113,8 +113,11 @@ pub const App = struct {
     /// (`agent.park`); kept only where `spares` is on, as the app runs.
     spare: ?*@import("agent.zig").Spare = null,
     spares: bool = false,
-    /// Scroll the transcript to its end on the next frame.
-    to_end: bool = false,
+    /// The session whose transcript goes to its end, and follows it again,
+    /// as it is next drawn: the reader opened it or sent a prompt. Nothing
+    /// the agent does on its own (a call, a question, a queued prompt
+    /// going out) moves a reader who scrolled up.
+    to_end: ?u64 = null,
     /// Scratch for `print`: messages copied by whoever keeps them.
     print_bufs: [8][1024]u8 = undefined,
     print_at: usize = 0,

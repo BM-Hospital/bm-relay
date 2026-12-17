@@ -353,6 +353,8 @@ fn opened(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             s.takeReplay();
             s.thread.settle(a.now());
             s.loaded = true;
+            // Opened to read: at its newest turn.
+            a.to_end = s.key;
         },
         .new => {
             const id = json.str(v, "sessionId") orelse return fail(a, s, "The agent gave the session no id.");
@@ -363,7 +365,6 @@ fn opened(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             _ = turns.sendNext(a, s);
         },
     }
-    a.to_end = true;
     a.redraw();
 }
 
@@ -546,7 +547,8 @@ fn permission(a: *App, s: *Session, conn: *rpc.Conn, id: json.Value, params: ?js
     p.preview = tools.editPreview(ar, a.io, &p.tool, cwd);
     s.permission = p;
     a.notify(a.label(s), tools.question(&p.tool));
-    a.to_end = true;
+    // Not scrolled to: a reader up the transcript sees the arrow to the
+    // end turn amber, and the window's notice.
     a.redraw();
 }
 
