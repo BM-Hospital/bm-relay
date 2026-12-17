@@ -154,7 +154,7 @@ pub fn editedPath(t: *const Tool) ?[]const u8 {
     return t.location;
 }
 
-fn editTexts(t: *const Tool) ?[2][]const u8 {
+pub fn editTexts(t: *const Tool) ?[2][]const u8 {
     if (t.diff) |d| if (d.old) |o| return .{ o, d.new };
     const old = field(t, "old_string") orelse field(t, "old_text") orelse field(t, "oldText") orelse return null;
     const new = field(t, "new_string") orelse field(t, "new_text") orelse field(t, "newText") orelse "";

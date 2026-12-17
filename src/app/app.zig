@@ -113,6 +113,8 @@ pub const App = struct {
 
     sidebar_open: bool = true,
     changes_width: f32 = 576,
+    /// The subagent watched beside the session, in the changes panel's place.
+    watch: ?@import("../views/agents.zig").Watch = null,
     /// The sidebar's edge being dragged: saved as it is let go.
     sidebar_dragged: bool = false,
     first_prompt: ?[]u8 = null,

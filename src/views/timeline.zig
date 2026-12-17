@@ -11,6 +11,9 @@ const tools = @import("../model/tools.zig");
 const git = @import("../host/git.zig");
 const t = @import("../design/tokens.zig");
 const comp = @import("../design/components.zig");
+const results = @import("../model/results.zig");
+const diff = @import("diff.zig");
+const agents = @import("agents.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -24,6 +27,11 @@ pub const Entry = union(enum) {
     /// searched for 2 patterns"), shown instead of its first call.
     step: struct { tool: *Tool, more: usize, group: ?usize, open: bool, summary: ?[]const u8 = null },
     output: []const u8,
+    /// What a done step came to, under it: "└ Found 3 files", or the first
+    /// lines it printed and how many more.
+    result: results.Result,
+    /// An edit's lines: small ones always, any as its step is opened.
+    diff: struct { lines: []const git.DiffLine, max: ?usize },
     /// A subagent's own log, folded under the step that started it.
     agent: struct { tool: *Tool, at: usize, open: bool },
 };
@@ -32,11 +40,13 @@ fn settled(x: *const Tool) bool {
     return !tools.failed(x) and !tools.live(x) and tools.delegated(x) == null;
 }
 
-/// Whether the done calls `x` and `next` fold into one step: of one kind,
-/// or both only looking (reads, searches, fetches: Claude Code's own log
+/// Whether the done calls `x` and `next` fold into one step: of one kind
+/// (but edits), or both only looking (reads, searches, fetches: Claude Code's own log
 /// folds those into a sentence).
 fn folds(x: *const Tool, next: *const Tool) bool {
     if (!settled(next)) return false;
+    // Edits stand alone, each with its lines, as Claude Code's log has them.
+    if (std.mem.eql(u8, x.kind, "edit") or std.mem.eql(u8, next.kind, "edit")) return false;
     return std.mem.eql(u8, next.kind, x.kind) or (tools.looks(x) and tools.looks(next));
 }
 
@@ -89,13 +99,40 @@ pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []co
             } else |_| {}
         }
         i += run;
-        out.append(ar, .{ .step = .{ .tool = tool, .more = more, .group = if (more > 0) at else null, .open = false, .summary = summary } }) catch {};
+        // A step of its own opens on what it did: an edit's diff, the output.
+        const can_open = more == 0 and results.opens(tool);
+        const open_now = can_open and is_open;
+        out.append(ar, .{ .step = .{ .tool = tool, .more = more, .group = if (more > 0 or can_open) at else null, .open = open_now, .summary = summary } }) catch {};
         if (tool.children.items.len > 0) out.append(ar, .{ .agent = .{ .tool = tool, .at = at, .open = turns.stepOpen(s, turn, at) } }) catch {};
+        const edit = std.mem.eql(u8, tool.kind, "edit") or std.mem.eql(u8, tool.kind, "move");
+        if (open_now) {
+            if (edit) {
+                if (results.editLines(ar, tool)) |l| out.append(ar, .{ .diff = .{ .lines = l, .max = 400 } }) catch {};
+            } else {
+                const ls = results.lines(ar, tool.output);
+                // A command's end tells most; anything else, its start.
+                const cut = if (std.mem.eql(u8, tool.kind, "execute")) ls[ls.len -| 80..] else ls[0..@min(ls.len, 80)];
+                if (cut.len > 0) out.append(ar, .{ .output = std.mem.join(ar, "\n", cut) catch "" }) catch {};
+            }
+            continue;
+        }
         // A command running shows what it prints last, as it prints it; one
-        // that failed, how it ended.
+        // that failed, how it ended; a subagent, its report.
         const running = more == 0 and tools.live(tool) and std.mem.eql(u8, tool.kind, "execute");
-        const shown: ?[]const u8 = if (tools.failed(tool) or running) tool.output else tools.report(ar, tool);
-        if (shown) |text| if (lastLines(ar, text, if (running) 4 else 6)) |l| out.append(ar, .{ .output = l }) catch {};
+        if (tools.failed(tool) or running or agents.isAgent(tool)) {
+            const shown: ?[]const u8 = if (tools.failed(tool) or running) tool.output else tools.report(ar, tool);
+            if (shown) |text| if (lastLines(ar, text, if (running) 4 else 6)) |l| out.append(ar, .{ .output = l }) catch {};
+            continue;
+        }
+        if (more > 0) continue;
+        // A small edit shows its lines, as Claude Code's log does; a bigger
+        // one its count, opened for the lines.
+        if (edit) {
+            if (results.editLines(ar, tool)) |l| {
+                const n = git.counts(l);
+                if (n[0] + n[1] <= 8 and l.len <= 24) out.append(ar, .{ .diff = .{ .lines = l, .max = null } }) catch {};
+            }
+        } else if (results.result(ar, tool)) |r| out.append(ar, .{ .result = r }) catch {};
     }
     return out.items;
 }
@@ -149,7 +186,7 @@ fn plain(ar: std.mem.Allocator, line: []const u8) []const u8 {
 
 fn isStep(list: []const Entry, i: usize) bool {
     if (i >= list.len) return false;
-    return list[i] == .step or list[i] == .thought;
+    return list[i] == .step or list[i] == .thought or list[i] == .result;
 }
 
 /// Draws the entries; `asking` is the id of the call waiting for approval.
@@ -164,6 +201,8 @@ pub fn draw(a: *App, c: *ui.Context, s: *Session, turn: usize, list: []const Ent
             .say => |x| say(a, c, s, x.body),
             .thought => |x| thought(a, c, s, turn, x.at, x.body, x.open, above, below and !x.open),
             .output => |body| output(c, body),
+            .result => |r| resultRow(c, r, below),
+            .diff => |d| diffRow(c, d.lines, d.max),
             .agent => |x| agent(a, c, s, turn, x.tool, x.at, x.open, asking),
             .step => |x| {
                 const waiting = if (asking) |id| std.mem.eql(u8, id, x.tool.id) else false;
@@ -255,6 +294,44 @@ fn output(c: *ui.Context, body: []const u8) void {
     while (it.next()) |l| ui.text(c, l, .{ .size = 12, .mono = true, .color = t.gray_900 });
 }
 
+/// "└ Found 3 files", or a command's first lines: under its step, on the
+/// log's rule.
+fn resultRow(c: *ui.Context, r: results.Result, below: bool) void {
+    const row = ui.div(c).row().wFull().gap(10);
+    defer row.end();
+    {
+        const g = ui.div(c).column().w(16).hFull().itemsCenter();
+        defer g.end();
+        ui.div(c).w(1).grow().bg(if (below) t.alpha_300 else t.alpha_300.alpha(0)).end();
+    }
+    const col = ui.div(c).column().grow().w(0).pb(6).clip();
+    defer col.end();
+    c.node(col.index).style.selectable = true;
+    for (r.shown, 0..) |l, i| {
+        const line = ui.div(c).row().gap(6);
+        defer line.end();
+        ui.text(c, if (i == 0) "└" else " ", .{ .size = 12, .mono = true, .color = t.gray_600 });
+        ui.text(c, if (l.len > 0) l else " ", .{ .size = 12, .mono = true, .color = t.gray_700 });
+    }
+    if (r.more > 0) ui.text(c, c.print("   … +{d} line{s}", .{ r.more, if (r.more == 1) "" else "s" }), .{ .size = 12, .color = t.gray_600 });
+}
+
+/// An edit's lines, under its step.
+fn diffRow(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) void {
+    const pad = ui.div(c).wFull().pl(26).pt(2).pb(8);
+    defer pad.end();
+    const box = ui.div(c).column().wFull().rounded(8).border(t.alpha_200).clip();
+    defer box.end();
+    diff.block(c, lines, max);
+    if (max) |m| if (lines.len > m) diff.moreLines(c, lines.len - m);
+}
+
+/// A subagent's log, as the panel watching it shows it.
+pub fn drawLog(a: *App, c: *ui.Context, s: *Session, x: *Tool, asking: ?[]const u8) void {
+    const key = nested(x);
+    draw(a, c, s, key, entries(c.alloc(), s, key, x.children.items), asking);
+}
+
 /// Where a subagent's log keeps which of its steps are open: a key of its
 /// own, apart from the turns' (`turns.stepOpen`).
 fn nested(x: *const Tool) usize {
@@ -326,8 +403,12 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
     const bad = tools.failed(x);
     const now = tools.live(x) and !waiting;
     const tone = if (bad) t.red_900 else if (now) t.gray_1000 else t.gray_700;
-    const row = ui.div(c).row().wFull().h(30).gap(10);
-    if (group != null) _ = row.control();
+    const deleg = agents.isAgent(x);
+    const watched = deleg and agents.watching(a, s, x);
+    const row = ui.div(c).row().wFull().h(30).gap(10).rounded(6);
+    if (group != null or deleg) _ = row.control();
+    const hot = row.hovered();
+    if (watched) _ = row.bg(t.alpha_100);
     {
         const g = gutterOpen(c, above);
         if (waiting) {
@@ -351,10 +432,18 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
         }
         if (std.mem.eql(u8, x.kind, "edit") and !bad) if (tools.editStat(c.alloc(), x)) |st| comp.stat(c, st[0], st[1]);
         if (more > 0 and summary == null) ui.text(c, c.print("+{d} more", .{more}), .{ .size = 12, .color = t.gray_700 });
-        if (group != null) chevron(c, open, t.gray_700);
+        // A group's chevron always; a step's own as it is pointed at or open.
+        if (group != null and (more > 0 or open or hot)) chevron(c, open, t.gray_700);
+        if (deleg and (hot or watched)) {
+            comp.icon(c, "panel-right", .{ .size = 13, .color = if (watched) t.pink_900 else t.gray_700 });
+            ui.text(c, if (watched) "Watching" else "Watch", .{ .size = 12, .color = if (watched) t.pink_900 else t.gray_700 });
+        }
     }
     row.end();
-    if (group) |at| if (comp.press(row)) turns.toggleStep(a, s, turn, at);
+    if (hot and (group != null or deleg)) c.cursor = .hand;
+    if (deleg) {
+        if (comp.press(row)) agents.open(a, s, x);
+    } else if (group) |at| if (comp.press(row)) turns.toggleStep(a, s, turn, at);
 }
 
 /// "3 files changed", their lines, and Review, which opens the changes panel.
@@ -411,12 +500,14 @@ test "like calls fold and failures stand alone" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const list = entries(arena.allocator(), s, 0, th.turns.items[0].items.items);
-    try testing.expectEqual(@as(usize, 5), list.len);
+    try testing.expectEqual(@as(usize, 6), list.len);
     try testing.expectEqual(@as(usize, 2), list[1].step.more);
     try testing.expectEqualStrings("a\nb", list[3].output);
+    // A done command says what it came to.
+    try testing.expectEqualStrings("No output", list[5].result.shown[0]);
     try s.open_steps.put(testing.allocator, 1, {});
     const opened = entries(arena.allocator(), s, 0, th.turns.items[0].items.items);
-    try testing.expectEqual(@as(usize, 7), opened.len);
+    try testing.expectEqual(@as(usize, 8), opened.len);
     try testing.expect(opened[1].step.open);
 }
 
@@ -429,4 +520,30 @@ test "a running command shows its last lines, plain" {
     try testing.expectEqualStrings("a.txt", lastLines(ar, "```console\na.txt\n```", 6).?);
     try testing.expectEqualStrings("title", plain(ar, "\x1b]0;x\x07title"));
     try testing.expect(lastLines(ar, "\n \n", 3) == null);
+}
+
+test "a done search says what it found, a small edit shows its lines, opened a big one too" {
+    var th = transcript.Thread.init(testing.allocator);
+    defer th.deinit();
+    _ = th.begin("go", 0);
+    th.apply(.{ .tool_call = .{ .id = "g", .name = "Grep", .kind = "search", .status = "completed", .output = "Found 2 files\na.zig\nb.zig" } }, 0);
+    th.apply(.{ .text = "then" }, 0);
+    th.apply(.{ .tool_call = .{ .id = "e", .kind = "edit", .status = "completed", .diff = .{ .path = "a.zig", .old = "const a = 1;\n", .new = "const a = 2;\n" } } }, 0);
+    var big: std.ArrayList(u8) = .empty;
+    defer big.deinit(testing.allocator);
+    for (0..30) |i| try big.print(testing.allocator, "line {d}\n", .{i});
+    th.apply(.{ .tool_call = .{ .id = "w", .kind = "edit", .status = "completed", .diff = .{ .path = "b.zig", .old = null, .new = big.items } } }, 0);
+    const s = state.Session.create(testing.allocator, 1, "x");
+    defer s.destroy();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const list = entries(arena.allocator(), s, 0, th.turns.items[0].items.items);
+    // search, its result; words; edit, its diff; the big edit alone.
+    try testing.expectEqual(@as(usize, 6), list.len);
+    try testing.expectEqualStrings("Found 2 files", list[1].result.shown[0]);
+    try testing.expectEqual(@as(usize, 2), git.counts(list[4].diff.lines)[0] + git.counts(list[4].diff.lines)[1]);
+    try testing.expect(list[5].step.group != null and !list[5].step.open);
+    try s.open_steps.put(testing.allocator, 3, {});
+    const opened = entries(arena.allocator(), s, 0, th.turns.items[0].items.items);
+    try testing.expectEqual(@as(usize, 30), git.counts(opened[6].diff.lines)[0]);
 }

@@ -12,6 +12,7 @@ const home = @import("home.zig");
 const thread = @import("thread.zig");
 const composer = @import("composer.zig");
 const changes = @import("changes.zig");
+const agents = @import("agents.zig");
 const palette = @import("palette.zig");
 const dialogs = @import("dialogs.zig");
 const settings = @import("settings/settings.zig");
@@ -78,14 +79,16 @@ fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {
         defer side.end();
         thread.beside(a, c, b);
     }
-    if (a.changes != null) {
+    const watched = agents.target(a) != null;
+    if (a.watch != null and !watched) a.watch = null;
+    if (watched or a.changes != null) {
         resizeHandle(a, c);
         // The session keeps room for its composer.
         const room = c.size.w - (if (a.sidebar_open) a.sidebarWidth() else 0) - 16 - 560;
         const width = std.math.clamp(@min(a.changes_width, room), 320, 960);
         const p = ui.div(c).column().w(width).hFull().rounded(12).clip().bg(t.background_100).border(t.alpha_200).shadow(t.shadow_panel);
         defer p.end();
-        changes.draw(a, c);
+        if (watched) agents.draw(a, c) else changes.draw(a, c);
     }
 }
 
