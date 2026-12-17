@@ -18,15 +18,16 @@ pub fn draw(a: *App, c: *ui.Context) void {
         rows.footnote(c, "Open a folder to see the skills its sessions can use.");
         return;
     };
-    filter(a, c, ws.skills.len);
+    const skills = pickers.skillsOnly(ws.skills);
+    filter(a, c, skills.len);
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
     const ar = arena.allocator();
     const query = std.mem.trim(u8, a.settings.skills_filter.text(), " \t");
 
     {
-        const names = ar.alloc([]const u8, ws.skills.len) catch return;
-        for (ws.skills, names) |s, *n| n.* = s.name;
+        const names = ar.alloc([]const u8, skills.len) catch return;
+        for (skills, names) |s, *n| n.* = s.name;
         var shown: []const usize = undefined;
         if (query.len > 0) shown = pickers.rank(ar, names, query, names.len) else {
             const all = ar.alloc(usize, names.len) catch return;
@@ -43,7 +44,7 @@ pub fn draw(a: *App, c: *ui.Context) void {
         for (shown[0..n], 0..) |si, i| {
             c.keyed(si);
             if (i > 0) rows.sep(c, 16);
-            skillRow(a, c, ws.skills[si]);
+            skillRow(a, c, skills[si]);
         }
         if (n < shown.len) {
             rows.sep(c, 16);

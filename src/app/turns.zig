@@ -116,7 +116,7 @@ fn expandSkill(a: *App, s: *Session, text: []const u8) []const u8 {
     const name = rest[0..sp];
     for (s.thread.commands) |c| if (std.mem.eql(u8, c.name, name)) return text;
     const ws = a.workspaceOf(s) orelse return text;
-    for (ws.skills) |sk| if (std.mem.eql(u8, sk.name, name)) {
+    for (ws.skills) |sk| if (!sk.command and std.mem.eql(u8, sk.name, name)) {
         const args = std.mem.trim(u8, rest[sp..], " \t\n");
         return std.fmt.allocPrint(a.gpa, "Use the `{s}` skill: read {s} first and follow it.\n\n{s}", .{ name, sk.path, args }) catch text;
     };
