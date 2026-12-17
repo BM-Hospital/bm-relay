@@ -61,7 +61,7 @@ fn escapeStops(a: *App, c: *ui.Context) void {
 }
 
 fn panel(c: *ui.Context) ui.Div {
-    return ui.div(c).column().grow().hFull().rounded(12).clip().bg(t.background_100).border(t.alpha_200).shadow(t.shadow_panel);
+    return ui.div(c).column().grow().hFull().rounded(12).clip().bg(t.background_100).border(t.alpha_300).shadow(t.shadow_panel);
 }
 
 fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {

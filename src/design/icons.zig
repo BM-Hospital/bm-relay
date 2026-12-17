@@ -16,6 +16,10 @@ fn doc(comptime width: []const u8, comptime body: []const u8) []const u8 {
 pub const all = [_]Icon{
     .{ .name = "panel-left", .svg = lucide.svg("panel-left") },
     .{ .name = "pin", .svg = lucide.svg("pin") },
+    .{ .name = "pull-request", .svg = lucide.svg("git-pull-request") },
+    .{ .name = "pull-request-draft", .svg = lucide.svg("git-pull-request-draft") },
+    .{ .name = "pull-request-closed", .svg = lucide.svg("git-pull-request-closed") },
+    .{ .name = "merge", .svg = lucide.svg("git-merge") },
     .{ .name = "panel-right", .svg = lucide.svg("panel-right") },
     .{ .name = "panel-split", .svg = lucide.svg("columns-2") },
     .{ .name = "compose", .svg = lucide.svg("square-pen") },

@@ -457,7 +457,13 @@ fn foldersButton(a: *App, c: *ui.Context) void {
 // ---------------------------------------------------------------------------
 // The header.
 
+/// The line under the header, setting it apart from what is below.
+fn rule(c: *ui.Context) void {
+    ui.div(c).wFull().h(1).bg(t.alpha_300).end();
+}
+
 fn plainHeader(c: *ui.Context, label: []const u8) void {
+    defer rule(c);
     const bar = ui.div(c).row().wFull().h(44).pl(20).pr(10).gap(8).itemsCenter();
     defer bar.end();
     clipped(c, label, .{ .size = 13, .color = t.gray_900 });
@@ -465,6 +471,7 @@ fn plainHeader(c: *ui.Context, label: []const u8) void {
 
 /// A new session's header: where it starts, and the branch to switch.
 fn newHeader(a: *App, c: *ui.Context, w: *Workspace, label: []const u8) void {
+    defer rule(c);
     const bar = ui.div(c).row().wFull().h(44).pl(20).pr(10).gap(8).itemsCenter();
     defer bar.end();
     clipped(c, label, .{ .size = 13, .color = t.gray_900 });
@@ -477,11 +484,13 @@ pub fn header(a: *App, c: *ui.Context) void {
     const s = a.active orelse return plainHeader(c, w.name);
     if (s.isEmpty()) return newHeader(a, c, w, c.print("{s} · New session on {s}", .{ w.name, a.agentName(s.agent) }));
 
+    defer rule(c);
     const bar = ui.div(c).row().wFull().h(44).pl(20).pr(10).gap(8).itemsCenter();
     defer bar.end();
     ui.text(c, w.name, .{ .size = 13, .color = t.gray_900 });
     k.icon(c, "chevron-right", .{ .size = 12, .color = t.gray_600 });
     clipped(c, a.label(s), .{ .size = 13, .weight = .medium });
+    prButton(c, w);
     branches.button(a, c, w, .{ .menu = &a.menus.branch, .chars = 32, .height = 28 });
     if (a.changes == null) changesToggle(a, c, w);
     const more = ui.div(c).w(28).h(28).center().rounded(6).control();
@@ -496,6 +505,24 @@ pub fn header(a: *App, c: *ui.Context) void {
         defer m.end();
         sessionItems(a, s, m);
     }
+}
+
+/// The branch's pull request on GitHub, by its number, in its state's
+/// colour; pressed, it opens in the browser. None without one.
+fn prButton(c: *ui.Context, w: *Workspace) void {
+    const pr = w.currentPr() orelse return;
+    const icon, const tone, const word = switch (pr.state) {
+        .open => .{ "pull-request", t.green_900, "Open" },
+        .draft => .{ "pull-request-draft", t.gray_900, "Draft" },
+        .merged => .{ "merge", t.purple_900, "Merged" },
+        .closed => .{ "pull-request-closed", t.red_900, "Closed" },
+    };
+    const b = ui.div(c).row().h(28).px(10).gap(6).itemsCenter().rounded(6).border(t.alpha_400).hover(t.alpha_200).control();
+    k.icon(c, icon, .{ .size = 14, .color = tone });
+    ui.text(c, c.print("#{d}", .{pr.number}), .{ .size = 12, .weight = .medium, .color = t.gray_1000 });
+    b.end();
+    ui.tooltip(c, b.interaction(), c.print("{s} pull request #{d} · Open on GitHub", .{ word, pr.number }));
+    if (k.press(b)) _ = @import("myzig").shell.openUrl(pr.url);
 }
 
 fn changesToggle(a: *App, c: *ui.Context, w: *Workspace) void {

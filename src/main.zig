@@ -186,6 +186,7 @@ test {
     _ = @import("views/agents_test.zig");
     _ = @import("model/results.zig");
     _ = @import("app/pins.zig");
+    _ = @import("host/github.zig");
     _ = @import("views/markdown_test.zig");
     _ = @import("views/viewer.zig");
     _ = @import("views/viewer_test.zig");

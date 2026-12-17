@@ -7,6 +7,7 @@ const proto = @import("../acp/proto.zig");
 const rpc = @import("../acp/rpc.zig");
 const transcript = @import("../model/transcript.zig");
 const tools = @import("../model/tools.zig");
+const github = @import("../host/github.zig");
 const git = @import("../host/git.zig");
 const pickers = @import("../host/pickers.zig");
 const Store = @import("../host/store.zig").Store;
@@ -306,6 +307,13 @@ pub const Workspace = struct {
     skills: []pickers.Skill = &.{},
     files: []const []const u8 = &.{},
     status: []git.Change = &.{},
+    /// The pull request of `pr_for`, the branch it was looked up for, and
+    /// when (milliseconds): looked up again as the branch changes, or at
+    /// most each two minutes.
+    pr: ?github.Pr = null,
+    pr_for: ?[]u8 = null,
+    pr_at: i64 = 0,
+    pr_looking: bool = false,
 
     pub fn create(gpa: std.mem.Allocator, path: []const u8) *Workspace {
         const w = gpa.create(Workspace) catch @panic("out of memory");
@@ -320,6 +328,7 @@ pub const Workspace = struct {
         w.sessions.deinit(w.gpa);
         if (w.branch) |b| w.gpa.free(b);
         git.freeChanges(w.gpa, w.status);
+        w.setPr(null, null);
         w.found.deinit();
         w.gpa.free(w.path);
         w.gpa.destroy(w);
@@ -328,6 +337,21 @@ pub const Workspace = struct {
     pub fn setStatus(w: *Workspace, list: []git.Change) void {
         git.freeChanges(w.gpa, w.status);
         w.status = list;
+    }
+
+    pub fn setPr(w: *Workspace, pr: ?github.Pr, branch: ?[]u8) void {
+        if (w.pr) |p| p.deinit(w.gpa);
+        if (w.pr_for) |b| w.gpa.free(b);
+        w.pr = pr;
+        w.pr_for = branch;
+    }
+
+    /// The pull request of the branch checked out now, if it has one.
+    pub fn currentPr(w: *const Workspace) ?github.Pr {
+        const b = w.branch orelse return null;
+        const f = w.pr_for orelse return null;
+        if (!std.mem.eql(u8, b, f)) return null;
+        return w.pr;
     }
 
     pub fn setBranch(w: *Workspace, b: ?[]u8) void {
