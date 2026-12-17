@@ -586,20 +586,45 @@ pub fn answerPermission(a: *App, s: *Session, kind: ?[]const u8) void {
 /// can be loaded again: their turns replay when they are opened.
 pub fn restIdle(a: *App, keep: [2]?*Session) void {
     for (a.workspaces.items) |w| for (w.sessions.items) |s| {
-        const conn = s.conn orelse continue;
         if (s == keep[0] or s == keep[1] or s == a.beside) continue;
-        if (s.thread.running() or s.permission != null or s.tally != null or s.opening) continue;
-        if (s.isEmpty() or s.id == null or !s.caps.load) continue;
-        var recent = false;
-        for (a.recent.items) |k| if (k == s.key) {
-            recent = true;
-        };
-        if (recent) continue;
-        conn.stop();
-        s.conn = null;
-        s.loaded = false;
-        s.rested = true;
+        if (s.conn) |conn| {
+            if (s.thread.running() or s.permission != null or s.tally != null or s.opening) continue;
+            if (s.isEmpty() or s.id == null or !s.caps.load) continue;
+            if (seen(a, s, state.warm)) continue;
+            conn.stop();
+            s.conn = null;
+            s.loaded = false;
+            s.rested = true;
+        }
+        // Put down and not seen lately: its turns go too.
+        if (s.rested and !seen(a, s, state.kept)) release(a, s);
     };
+}
+
+/// `s` is among the last `n` sessions shown.
+fn seen(a: *App, s: *Session, n: usize) bool {
+    for (a.recent.items[0..@min(n, a.recent.items.len)]) |k| if (k == s.key) return true;
+    return false;
+}
+
+/// Lets the turns of `s` go, as it was before it was first opened as the
+/// app started: its name stays in the sidebar, and opened again its agent
+/// replays them (`session/load`). Its agent must be down.
+pub fn release(a: *App, s: *Session) void {
+    std.debug.assert(s.conn == null);
+    // Its name, which may be its thread's.
+    const name = a.gpa.dupe(u8, s.label(&a.store)) catch return;
+    if (s.saved_title) |t| a.gpa.free(t);
+    s.saved_title = name;
+    s.thread.reset();
+    s.dropReplay();
+    s.expanded.clearAndFree(a.gpa);
+    s.open_steps.clearAndFree(a.gpa);
+    s.rows.deinit(a.gpa);
+    s.rows_beside.deinit(a.gpa);
+    s.skipped = null;
+    s.rested = false;
+    s.loaded = false;
 }
 
 /// Stops every agent not running a turn, as the app quits.
@@ -655,6 +680,7 @@ pub fn reload(a: *App, s: *Session) void {
 test {
     _ = transcript;
     _ = @import("resume_test.zig");
+    _ = @import("release_test.zig");
 }
 
 // ---------------------------------------------------------------------------

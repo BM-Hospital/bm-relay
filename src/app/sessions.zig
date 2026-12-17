@@ -247,7 +247,7 @@ pub fn select(a: *App, s: *Session) void {
     while (i < a.recent.items.len) {
         if (a.recent.items[i] == s.key) _ = a.recent.orderedRemove(i) else i += 1;
     }
-    if (a.recent.items.len > state.warm) a.recent.shrinkRetainingCapacity(state.warm);
+    if (a.recent.items.len > state.kept) a.recent.shrinkRetainingCapacity(state.kept);
     agent.restIdle(a, .{ a.active, s });
     show(a, s);
     a.page = .session;

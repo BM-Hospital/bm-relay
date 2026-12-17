@@ -257,3 +257,54 @@ fn spareGreeted(s: *state.Session) bool {
     return if (a.spare) |sp| sp.greeting != null else true;
 }
 var current: ?*App = null;
+
+test "a session whose turns were let go loads them again as it opens" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir_path = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir_path);
+    const log_path = try std.fs.path.join(gpa, &.{ dir_path, "log" });
+    defer gpa.free(log_path);
+    try env.put("MOCK_LOG", log_path);
+    const mock = try std.Io.Dir.cwd().realPathFileAlloc(io, "tools/mock-acp.mjs", gpa);
+    defer gpa.free(mock);
+
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.setAgents(&.{.{ .id = "mock", .name = "Mock", .command = &.{ "node", mock } }});
+    const ws = a.workspaces.items[0];
+    gpa.free(ws.path);
+    ws.path = try gpa.dupe(u8, dir_path);
+    ws.name = std.fs.path.basename(ws.path);
+
+    const s = state.Session.create(gpa, 1, "mock");
+    try ws.sessions.append(gpa, s);
+    s.setId("mock-kept");
+    _ = s.thread.begin("A prompt sent here", 0);
+    s.thread.finish(.{ .stop = "end_turn" }, 1);
+    s.caps.load = true;
+    s.caps.resumes = true;
+    s.rested = true;
+    s.loaded = false;
+    agent.release(a, s);
+    try std.testing.expectEqual(@as(usize, 0), s.thread.turns.items.len);
+
+    agent.connect(a, s, ws, .load);
+    if (s.conn == null) return error.SkipZigTest; // no node
+    try untilOpen(s);
+    try std.testing.expect(s.err == null and s.loaded);
+    // Replayed by its agent: nothing here to resume.
+    try std.testing.expect(s.thread.turns.items.len > 0);
+    try std.testing.expectEqualStrings("An earlier prompt", s.thread.turns.items[0].prompt.items);
+    if (s.conn) |c| c.stop();
+    s.conn = null;
+    rpc.settle(io, 5000);
+    const log = try methods(tmp.dir);
+    defer gpa.free(log);
+    try std.testing.expect(std.mem.indexOf(u8, log, "session/load") != null);
+    try std.testing.expect(std.mem.indexOf(u8, log, "session/resume") == null);
+}

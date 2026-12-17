@@ -15,6 +15,10 @@ pub const Status = enum { waiting, running, stopped, idle };
 
 /// How many recent sessions keep their agent running.
 pub const warm = 6;
+/// How many recent sessions keep their turns once their agent is put
+/// down: opened again, they show at once and resume. Those seen before
+/// let their turns go, which their agent replays when they are opened.
+pub const kept = 16;
 pub const max_images = 8;
 /// Files (not images) a prompt carries: links the agent reads.
 pub const max_files = 20;
