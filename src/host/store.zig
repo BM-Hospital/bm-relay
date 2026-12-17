@@ -18,6 +18,9 @@ pub const Agent = struct {
 };
 
 /// A session started here: enough to list it and open it again.
+/// An answer the user pinned: its turn, and its prompt's start to name it.
+pub const Pin = struct { turn: usize, label: []const u8 = "" };
+
 pub const Saved = struct {
     id: []const u8,
     agent: []const u8,
@@ -32,6 +35,8 @@ pub const Saved = struct {
     hidden: bool = false,
     /// The model it last ran on.
     model: []const u8 = "",
+    /// Answers pinned in it, by turn, the first first.
+    pins: []const Pin = &.{},
 };
 
 pub const Mcp = struct {

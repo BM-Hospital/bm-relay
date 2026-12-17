@@ -7,6 +7,7 @@ const myzig = @import("myzig");
 const ui = myzig.ui;
 const app_mod = @import("../app/app.zig");
 const state = @import("../app/state.zig");
+const pins = @import("../app/pins.zig");
 const turns = @import("../app/turns.zig");
 const agent = @import("../app/agent.zig");
 const sessions = @import("../app/sessions.zig");
@@ -39,9 +40,17 @@ pub fn draw(a: *App, c: *ui.Context, s: *Session) void {
         _ = c.scroll_seen.remove(id);
         a.to_end = null;
     }
+    // A pin picked: to its turn, the list no longer following the end.
+    if (a.jump) |j| if (j.key == s.key) {
+        const id = c.peekId(null);
+        c.scroll_follow.put(c.gpa, id, false) catch {};
+        s.rows.reveal = j.turn;
+        a.jump = null;
+    };
     const list_id = c.peekId(null);
     turnList(a, c, s, &s.rows, false, 40);
     toEndButton(a, c, s, box, list_id);
+    pinsButton(a, c, s, box);
     selectionMenu(a, c, box);
 }
 
@@ -112,7 +121,7 @@ fn turnList(a: *App, c: *ui.Context, s: *Session, rows_state: *ui.MeasuredListSt
         const files = if (last and !dimmed and ws != null) tools.touched(c.alloc(), turn, ws.?.path, ws.?.status) else &[_]git.Change{};
         const style: ui.Style = .{ .width = .fill, .direction = .column };
         if (keeps and !last and settled(a, s, i, turn)) {
-            ui.memo(c, style, shows(a, s, turn, if (c.rects.get(c.node(col.index).id)) |r| r.w else 0), Settled{ .a = a, .s = s, .index = i, .turn = turn }, Settled.view);
+            ui.memo(c, style, shows(a, s, i, turn, if (c.rects.get(c.node(col.index).id)) |r| r.w else 0), Settled{ .a = a, .s = s, .index = i, .turn = turn }, Settled.view);
         } else {
             // The same box, so what is in it keeps its ids.
             ui.column(c, style);
@@ -143,7 +152,7 @@ const Settled = struct {
 
 /// Everything a settled turn shows that can change. What only shows under
 /// the pointer (`promptActions`) needs none: it runs again there.
-fn shows(a: *App, s: *Session, turn: *const Turn, width: f32) struct { u64, [5]usize, ?[]const u8, u64, bool, ui.Color, f32, f32 } {
+fn shows(a: *App, s: *Session, index: usize, turn: *const Turn, width: f32) struct { u64, [5]usize, ?[]const u8, u64, bool, ui.Color, f32, f32, bool } {
     var said: usize = 0;
     for (turn.items.items) |it| switch (it) {
         .text, .thought => |b| said += b.items.len,
@@ -161,6 +170,7 @@ fn shows(a: *App, s: *Session, turn: *const Turn, width: f32) struct { u64, [5]u
         a.store.data.text_size,
         // Pictures are as wide as the column lets them.
         width,
+        pins.has(a, s, index),
     };
 }
 
@@ -242,7 +252,7 @@ fn drawTurn(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, fil
         if (r.link) |url| _ = myzig.shell.openUrl(url);
         viewer.clickable(a, c, from);
         if (r.copied != null) a.copiedToast("Copied");
-        if (!turn.running()) footer(a, c, s, turn, answer);
+        if (!turn.running()) footer(a, c, s, index, turn, answer);
     }
     if (files.len > 0) timeline.filesCard(a, c, files);
     if (turn.stop) |why| ui.text(c, why, .{ .size = 13, .color = t.gray_700, .wrap = true });
@@ -454,13 +464,14 @@ fn worked(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn) void 
     if (open) timeline.draw(a, c, s, index, timeline.entries(c.alloc(), s, index, turn.work()), null);
 }
 
-fn footer(a: *App, c: *ui.Context, s: *Session, turn: *Turn, answer: []const u8) void {
+fn footer(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, answer: []const u8) void {
     const row = ui.div(c).row().h(28).gap(2).itemsCenter();
     defer row.end();
     if (comp.iconButton(c, "copy", 14, "Copy the answer")) {
         myzig.clipboard.writeText(answer);
         a.copiedToast("Copied the answer");
     }
+    pinButton(a, c, s, index);
     if (!turn.timed) return;
     var buf: [128]u8 = undefined;
     var dbuf: [32]u8 = undefined;
@@ -469,6 +480,42 @@ fn footer(a: *App, c: *ui.Context, s: *Session, turn: *Turn, answer: []const u8)
     const p = ui.div(c).pl(6);
     defer p.end();
     ui.text(c, note, .{ .size = 12, .color = t.gray_700 });
+}
+
+/// Pins the answer, or unpins it: in the accent while pinned.
+fn pinButton(a: *App, c: *ui.Context, s: *Session, index: usize) void {
+    const on = pins.has(a, s, index);
+    const b = ui.div(c).w(28).h(28).center().rounded(6).control();
+    const hot = b.hovered();
+    _ = b.hover(t.alpha_200);
+    comp.icon(c, "pin", .{ .size = 14, .color = if (on) t.accent else if (hot) t.gray_1000 else t.gray_900 });
+    b.end();
+    ui.tooltip(c, b.interaction(), if (on) "Unpin" else "Pin this answer");
+    if (comp.press(b)) pins.toggle(a, s, index);
+}
+
+/// At the thread's top left while anything is pinned: a button with how
+/// many, whose menu lists them, the session's start first; picking one
+/// scrolls to it.
+fn pinsButton(a: *App, c: *ui.Context, s: *Session, box: ui.Div) void {
+    const list = pins.list(a, s);
+    if (list.len == 0) return;
+    _ = c.rects.get(c.node(box.index).id) orelse return;
+    const b = ui.div(c).absolute().offset(12, 12).row().h(28).px(8).gap(6).itemsCenter().rounded(8).bg(t.background_100).border(t.alpha_300).shadow(t.shadow_pop).control();
+    if (a.menus.pins.isOpen()) _ = b.bg(t.gray_100) else _ = b.hover(t.gray_100);
+    comp.icon(c, "pin", .{ .size = 13, .color = t.accent });
+    ui.text(c, c.print("{d}", .{list.len}), .{ .size = 12, .weight = .medium, .color = t.gray_900 });
+    b.end();
+    const it = b.interaction();
+    if (!a.menus.pins.isOpen()) ui.tooltip(c, it, "Pinned answers");
+    const m = ui.buttonMenu(c, &a.menus.pins, it) orelse return;
+    defer m.end();
+    if (m.item("Session start", .{ .icon = "arrow-up" })) pins.jump(a, s, 0);
+    m.separator();
+    for (list) |p| {
+        c.keyed(p.turn);
+        if (m.item(p.label, .{ .icon = "pin" })) pins.jump(a, s, p.turn);
+    }
 }
 
 /// The model a session answers with, or its agent.

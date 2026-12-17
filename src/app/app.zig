@@ -34,6 +34,8 @@ pub const Menus = struct {
     row: ui.Menu = .{},
     /// The transcript's right-click menu, over selected text.
     selection: ui.Menu = .{},
+    /// The thread's list of pinned answers.
+    pins: ui.Menu = .{},
     /// The session the row menu is for.
     row_for: ?*Session = null,
     usage: ui.OverlayState = .{},
@@ -127,6 +129,8 @@ pub const App = struct {
     /// the agent does on its own (a call, a question, a queued prompt
     /// going out) moves a reader who scrolled up.
     to_end: ?u64 = null,
+    /// A turn to scroll to, in the session of that key: a pin was picked.
+    jump: ?struct { key: u64, turn: usize } = null,
     /// Scratch for `print`: messages copied by whoever keeps them.
     print_bufs: [8][1024]u8 = undefined,
     print_at: usize = 0,
