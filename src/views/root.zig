@@ -61,7 +61,7 @@ fn escapeStops(a: *App, c: *ui.Context) void {
 }
 
 fn panel(c: *ui.Context) ui.Div {
-    return ui.div(c).column().grow().hFull().rounded(12).clip().bg(t.background_100).border(t.alpha_300).shadow(t.shadow_panel);
+    return ui.div(c).column().grow().hFull().rounded(12).clip().bg(t.background_100).border(t.line).shadow(t.shadow_panel);
 }
 
 fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {
@@ -102,7 +102,7 @@ fn sidebarHandle(a: *App, c: *ui.Context) void {
     // A line shows where to take it.
     ui.div(c).w(if (it.hovered or it.pressed) 2 else 0).hFull().rounded(1).bg(t.accent.alpha(0.7)).end();
     // The header's line, on from the sidebar's to the panel's.
-    ui.div(c).absolute().offset(0, 8 + shell.header_h).w(handle_w).h(1).bg(t.alpha_300).end();
+    ui.div(c).absolute().offset(0, 8 + shell.header_h).w(handle_w).h(1).bg(t.line).end();
     h.end();
     if (it.hovered or it.pressed) c.cursor = .resize_left_right;
     if (it.double_clicked) {

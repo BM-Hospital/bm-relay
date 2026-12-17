@@ -355,7 +355,7 @@ fn startRename(a: *App, s: *Session) void {
 
 /// Who is using the app, and what the session runs on: opens Settings.
 fn accountRow(a: *App, c: *ui.Context) void {
-    const r = ui.div(c).row().wFull().h(48).px(8).gap(10).itemsCenter().rounded(10).bg(t.alpha_100).border(t.alpha_300).control();
+    const r = ui.div(c).row().wFull().h(48).px(8).gap(10).itemsCenter().rounded(10).bg(t.alpha_100).border(t.line).control();
     if (a.page == .settings) _ = r.bg(t.alpha_200) else _ = r.hover(t.alpha_200);
     avatar(a, c);
     {
@@ -468,7 +468,7 @@ pub const header_h = 44;
 
 /// The line under the header, setting it apart from what is below.
 fn rule(c: *ui.Context) void {
-    ui.div(c).wFull().h(1).bg(t.alpha_300).end();
+    ui.div(c).wFull().h(1).bg(t.line).end();
 }
 
 fn plainHeader(c: *ui.Context, label: []const u8) void {

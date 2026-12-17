@@ -213,7 +213,7 @@ pub fn draw(a: *App, c: *ui.Context, s: *Session, turn: usize, list: []const Ent
     for (list, 0..) |e, i| {
         if (boxed and e != .say and box == null) {
             c.keyed(.{ turn, i, 1 });
-            box = ui.div(c).column().wFull().px(10).py(4).rounded(10).bg(t.alpha_100.alpha(0.35)).border(t.alpha_200);
+            box = ui.div(c).column().wFull().px(10).py(4).rounded(10).bg(t.alpha_100.alpha(0.35)).border(t.line);
         } else if (e == .say) if (box) |bx| {
             bx.end();
             box = null;
@@ -331,7 +331,7 @@ fn diffRow(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) void {
     const pad = ui.div(c).wFull().pl(26).pt(2).pb(8);
     defer pad.end();
     // A pixel in, so its lines' colours leave the border whole.
-    const box = ui.div(c).column().wFull().p(1).rounded(8).border(t.alpha_300).clip();
+    const box = ui.div(c).column().wFull().p(1).rounded(8).border(t.line).clip();
     defer box.end();
     diff.block(c, lines, max);
     if (max) |m| if (lines.len > m) diff.moreLines(c, lines.len - m);
@@ -344,7 +344,7 @@ fn runCard(a: *App, c: *ui.Context, s: *Session, x: *Tool) void {
     _ = s;
     const pad = ui.div(c).wFull().pl(26).pt(2).pb(10);
     defer pad.end();
-    const box = ui.div(c).column().wFull().rounded(8).border(t.alpha_300).bg(t.background_100).clip();
+    const box = ui.div(c).column().wFull().rounded(8).border(t.line).bg(t.background_100).clip();
     defer box.end();
     const command = std.mem.trim(u8, tools.field(x, "command") orelse tools.field(x, "cmd") orelse tools.step(x)[1], " \r\n\t");
     // A bar names each part and copies it; the part itself is a column,
