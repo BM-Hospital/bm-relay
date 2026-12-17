@@ -187,4 +187,5 @@ test {
     _ = @import("views/viewer.zig");
     _ = @import("views/viewer_test.zig");
     _ = @import("views/branches.zig");
+    _ = @import("views/branches_test.zig");
 }

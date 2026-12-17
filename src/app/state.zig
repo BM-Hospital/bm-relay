@@ -378,6 +378,8 @@ pub const Dialog = union(enum) {
     delete_history,
     /// Freeing Storage: what, `storage.State.plan_*` says.
     purge_storage,
+    /// Deleting a branch with commits merged nowhere: which, `App.branch_doomed` says.
+    delete_branch,
 };
 
 test "a session loading again shows its turns until the replay is in" {

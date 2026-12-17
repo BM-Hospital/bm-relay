@@ -38,6 +38,8 @@ pub const all = [_]Icon{
     .{ .name = "alert", .svg = lucide.svg("circle-alert") },
     .{ .name = "pencil", .svg = lucide.svg("pencil") },
     .{ .name = "copy", .svg = lucide.svg("copy") },
+    .{ .name = "refresh", .svg = lucide.svg("refresh-cw") },
+    .{ .name = "cloud", .svg = lucide.svg("cloud") },
     .{ .name = "archive", .svg = lucide.svg("archive") },
     .{ .name = "trash", .svg = lucide.svg("trash-2") },
     .{ .name = "terminal", .svg = lucide.svg("terminal") },
