@@ -95,8 +95,7 @@ pub fn sidebar(a: *App, c: *ui.Context) void {
         for (a.workspaces.items, 0..) |w, wi| group(a, c, w, wi);
         if (a.workspaces.items.len == 0) noWorkspaces(c) else addFolderRow(a, c);
     }
-    // The account apart from the list: a line, then a card of its own.
-    ui.div(c).wFull().h(1).bg(t.alpha_300).end();
+    // The account apart from the list: a card of its own.
     ui.div(c).wFull().h(8).end();
     accountRow(a, c);
 }
@@ -465,7 +464,7 @@ fn foldersButton(a: *App, c: *ui.Context) void {
 // The header.
 
 /// The header's height, in the panel; the sidebar's top matches it.
-const header_h = 44;
+pub const header_h = 44;
 
 /// The line under the header, setting it apart from what is below.
 fn rule(c: *ui.Context) void {
