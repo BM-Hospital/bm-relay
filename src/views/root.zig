@@ -65,7 +65,9 @@ fn panel(c: *ui.Context) ui.Div {
 }
 
 fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {
-    ui.row(c, .{ .grow = 1, .width = .fill, .height = .fill, .padding = pad, .gap = 8 });
+    // No gap of the row's own: what stands between panels is 8 points,
+    // the changes panel's handle being that room.
+    ui.row(c, .{ .grow = 1, .width = .fill, .height = .fill, .padding = pad });
     defer ui.end(c);
     {
         const main = panel(c);
@@ -75,6 +77,7 @@ fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {
     }
     if (a.page != .session) return;
     if (a.beside) |b| {
+        ui.div(c).w(8).end();
         const side = panel(c);
         defer side.end();
         thread.beside(a, c, b);
@@ -86,7 +89,7 @@ fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {
         // The session keeps room for its composer.
         const room = c.size.w - (if (a.sidebar_open) a.sidebarWidth() else 0) - 16 - 560;
         const width = std.math.clamp(@min(a.changes_width, room), 320, 960);
-        const p = ui.div(c).column().w(width).hFull().rounded(12).clip().bg(t.background_100).border(t.alpha_200).shadow(t.shadow_panel);
+        const p = ui.div(c).column().w(width).hFull().rounded(12).clip().bg(t.background_100).border(t.line).shadow(t.shadow_panel);
         defer p.end();
         if (watched) agents.draw(a, c) else changes.draw(a, c);
     }
@@ -122,7 +125,7 @@ fn sidebarHandle(a: *App, c: *ui.Context) void {
 
 /// The edge of the changes panel, dragged to widen it.
 fn resizeHandle(a: *App, c: *ui.Context) void {
-    const h = ui.div(c).w(6).hFull().control();
+    const h = ui.div(c).w(8).hFull().control();
     h.end();
     const it = h.interaction();
     if (it.hovered or it.pressed) c.cursor = .resize_left_right;
