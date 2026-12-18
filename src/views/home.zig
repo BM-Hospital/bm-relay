@@ -32,7 +32,10 @@ pub fn draw(a: *App, c: *ui.Context) void {
     const col = ui.div(c).column().wFull().itemsCenter().gap(28).px(40).pt(120).pb(40);
     defer col.end();
     const w = a.workspace() orelse return firstRun(a, c);
-    hero(c, c.print("What should we build in {s}?", .{w.name}));
+    if (a.side == .super) {
+        hero(c, c.print("What should the agents build in {s}?", .{w.name}));
+        ui.text(c, "A lead session hands tasks to Codex, Gemini, opencode and your bots, side by side, and gathers their reports.", .{ .size = 14, .color = t.gray_700 });
+    } else hero(c, c.print("What should we build in {s}?", .{w.name}));
     {
         const box = ui.div(c).column().wFull().maxW(680).gap(10);
         defer box.end();
@@ -42,7 +45,9 @@ pub fn draw(a: *App, c: *ui.Context) void {
         } else {
             const row = ui.div(c).row().wFull().gap(12).itemsCenter().justifyCenter();
             defer row.end();
-            if (k.primaryButton(c, c.print("New session on {s}", .{a.agentName(a.defaultAgent())}), ui.keys.label("⌘N"))) sessions.newSessionIn(a, w);
+            if (a.side == .super) {
+                if (k.primaryButton(c, c.print("New lead session on {s}", .{a.agentName(a.defaultAgent())}), null)) sessions.newLeadIn(a, w);
+            } else if (k.primaryButton(c, c.print("New session on {s}", .{a.agentName(a.defaultAgent())}), ui.keys.label("⌘N"))) sessions.newSessionIn(a, w);
         }
     }
     var arena: std.heap.ArenaAllocator = .init(a.gpa);

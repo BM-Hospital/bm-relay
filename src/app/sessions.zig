@@ -285,7 +285,7 @@ pub fn newSession(a: *App) void {
 pub fn newSessionIn(a: *App, w: *Workspace) void {
     a.page = .session;
     a.folder = a.workspaceIndex(w);
-    for (w.sessions.items) |s| if (s.isEmpty() and std.mem.eql(u8, s.agent, a.defaultAgent())) {
+    for (w.sessions.items) |s| if (s.isEmpty() and !s.superSide() and std.mem.eql(u8, s.agent, a.defaultAgent())) {
         show(a, s);
         if (s.conn == null and !s.opening and s.err == null) agent.connect(a, s, w, .new);
         return;
@@ -295,6 +295,49 @@ pub fn newSessionIn(a: *App, w: *Workspace) void {
     show(a, s);
     agent.connect(a, s, w, .new);
     a.redraw();
+}
+
+/// A new lead session in `w`, on the default agent (its empty one, if
+/// there is one): the Super Agent tab's new session.
+pub fn newLeadIn(a: *App, w: *Workspace) void {
+    a.page = .session;
+    a.folder = a.workspaceIndex(w);
+    for (w.sessions.items) |s| if (s.isEmpty() and s.lead and std.mem.eql(u8, s.agent, a.defaultAgent())) {
+        show(a, s);
+        if (s.conn == null and !s.opening and s.err == null) agent.connect(a, s, w, .new);
+        return;
+    };
+    const s = Session.create(a.gpa, a.newKey(), a.defaultAgent());
+    s.lead = true;
+    w.sessions.insert(a.gpa, 0, s) catch return s.destroy();
+    show(a, s);
+    agent.connect(a, s, w, .new);
+    a.redraw();
+}
+
+pub fn newLead(a: *App) void {
+    if (a.workspace()) |w| return newLeadIn(a, w);
+    if (a.workspaces.items.len > 0) return newLeadIn(a, a.workspaces.items[0]);
+    openFolder(a);
+}
+
+/// Shows the sidebar's tab `side`: the session open stays when it is of
+/// that tab, else the tab's newest one (or a new chat; the Agents page).
+pub fn switchSide(a: *App, side: state.Side) void {
+    if (a.side == side) return;
+    a.side = side;
+    defer a.redraw();
+    if (a.page == .agents and side == .chat) a.page = .session;
+    if (a.page != .session) return;
+    if (a.active) |s| if (s.side() == side) return;
+    const ws = a.workspace() orelse if (a.workspaces.items.len > 0) a.workspaces.items[0] else return;
+    var newest: ?*Session = null;
+    for (ws.sessions.items) |s| {
+        if (s.side() != side or s.isEmpty()) continue;
+        if (newest == null or s.updated > newest.?.updated) newest = s;
+    }
+    if (newest) |s| return select(a, s);
+    if (side == .chat) newSessionIn(a, ws) else @import("../views/bots.zig").open(a);
 }
 
 /// A new session on agent `agent_id`, as bot `bot_id` when given, in its
@@ -323,6 +366,8 @@ pub fn startWith(a: *App, agent_id: []const u8, bot_id: ?[]const u8, lead: bool)
 
 fn show(a: *App, s: *Session) void {
     a.active = s;
+    // Its tab shows in the sidebar.
+    a.side = s.side();
     if (a.workspaceOf(s)) |w| a.folder = a.workspaceIndex(w);
     a.to_end = s.key;
 }

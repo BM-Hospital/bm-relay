@@ -39,6 +39,7 @@ pub const State = struct {
 
 pub fn open(a: *App) void {
     a.page = .agents;
+    a.side = .super;
     a.bots.checked = 0;
     a.redraw();
 }

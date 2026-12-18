@@ -75,3 +75,45 @@ test "the Agents page says which agents are here, and a bot is made and told its
     try std.testing.expectEqualStrings("Be brief.\n\nYou review changes and never edit files.", agent.instructionsFor(a, arena.allocator(), s));
     try std.testing.expect(!agent.takesInstructions(a, s));
 }
+
+test "the sidebar's Chat tab lists chats as before; Super Agent, leads and their tasks" {
+    const gpa = std.testing.allocator;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.data.mute = true;
+    const w = a.workspaces.items[0];
+    // On no agent: opened, none starts.
+    const plain = state.Session.create(gpa, a.newKey(), "none");
+    plain.saved_title = try gpa.dupe(u8, "Fix the login bug");
+    try w.sessions.append(gpa, plain);
+    const lead = state.Session.create(gpa, a.newKey(), "none");
+    lead.lead = true;
+    lead.saved_title = try gpa.dupe(u8, "Split the refactor");
+    try w.sessions.append(gpa, lead);
+    const task = state.Session.create(gpa, a.newKey(), "none");
+    task.task = 1;
+    task.saved_title = try gpa.dupe(u8, "Move tokens into the store");
+    try w.sessions.append(gpa, task);
+    a.active = plain;
+    defer a.active = null;
+    var h: AView = .{ .a = a };
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&h, AView.view), .{ .width = 1280, .height = 860, .theme = t.theme(), .dark = true });
+    defer tester.deinit();
+    for (0..3) |_| tester.frame();
+    try std.testing.expect(tester.containsText("Fix the login bug"));
+    try std.testing.expect(!tester.containsText("Split the refactor"));
+    try std.testing.expect(!tester.containsText("Agents & bots"));
+    try tester.clickText("Super Agent");
+    for (0..3) |_| tester.frame();
+    try std.testing.expectEqual(state.Side.super, a.side);
+    try std.testing.expect(a.active == lead);
+    try std.testing.expect(tester.containsText("Agents & bots"));
+    try std.testing.expect(tester.containsText("Move tokens into the store"));
+    try std.testing.expect(!tester.containsText("Fix the login bug"));
+    try tester.clickText("Chat");
+    for (0..3) |_| tester.frame();
+    try std.testing.expect(a.active == plain);
+}

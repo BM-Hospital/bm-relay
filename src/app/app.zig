@@ -120,6 +120,8 @@ pub const App = struct {
     toasts: ui.Toasts = .{},
 
     sidebar_open: bool = true,
+    /// The sidebar's tab: plain chats, or Super Agent.
+    side: state.Side = .chat,
     changes_width: f32 = 576,
     /// The subagent watched beside the session, in the changes panel's place.
     watch: ?@import("../views/agents.zig").Watch = null,

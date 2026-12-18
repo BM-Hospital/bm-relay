@@ -152,6 +152,15 @@ pub const Session = struct {
     rows: ui.MeasuredListState = .{},
     rows_beside: ui.MeasuredListState = .{},
 
+    /// Whether it belongs to the Super Agent tab: a lead, or a task one handed out.
+    pub fn superSide(s: *const Session) bool {
+        return s.lead or s.parent_id != null or s.task != null;
+    }
+
+    pub fn side(s: *const Session) Side {
+        return if (s.superSide()) .super else .chat;
+    }
+
     pub fn create(gpa: std.mem.Allocator, key: u64, agent: []const u8) *Session {
         const s = gpa.create(Session) catch @panic("out of memory");
         s.* = .{
@@ -406,6 +415,10 @@ pub const Workspace = struct {
         return null;
     }
 };
+
+/// The sidebar's tabs: the chats as they were, and lead sessions with
+/// the tasks they hand out.
+pub const Side = enum { chat, super };
 
 pub const Page = enum { session, settings, agents };
 pub const HomeTab = enum { recent, running, history, archived };
