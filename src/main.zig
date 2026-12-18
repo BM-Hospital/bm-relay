@@ -37,6 +37,11 @@ pub fn main(init: std.process.Init) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const args = try init.minimal.args.toSlice(arena.allocator());
+    // Started by an agent as the relay's bridge on stdio: that, and no window.
+    if (args.len >= 3 and std.mem.eql(u8, args[1], "--mcp-bridge")) {
+        @import("host/relay.zig").bridge(gpa, init.io, args[2], init.environ_map.get("BM_RELAY_TOKEN") orelse "");
+        return;
+    }
     var folder: ?[]const u8 = null;
     var prompt: ?[]const u8 = null;
     var i: usize = 1;
@@ -175,6 +180,8 @@ test {
     _ = @import("design/components.zig");
     _ = @import("design/fx.zig");
     _ = @import("host/agent_check.zig");
+    _ = @import("host/relay.zig");
+    _ = @import("app/orchestra_test.zig");
     _ = @import("views/bots.zig");
     _ = @import("views/bots_test.zig");
     _ = @import("views/changes.zig");

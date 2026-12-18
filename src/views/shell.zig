@@ -286,6 +286,11 @@ fn sessionRow(a: *App, c: *ui.Context, s: *Session) void {
     if (selected or menu_open) _ = r.bg(t.alpha_300);
     _ = r.hover(t.alpha_200);
     if (it.hovered) c.cursor = .hand;
+    // A task another agent handed out, under its lead; a lead, marked.
+    if (s.parent_id != null or s.task != null) {
+        _ = r.pl(16);
+        k.icon(c, "corner-down-right", .{ .size = 12, .color = t.gray_600 });
+    } else if (s.lead) k.icon(c, "users", .{ .size = 12, .color = t.pink_900 });
     // The open session: its row filled, its name brighter and bolder.
     clipped(c, a.label(s), .{ .size = 13, .weight = if (selected) .medium else .regular, .color = if (selected) t.gray_1000 else t.gray_900 });
     {

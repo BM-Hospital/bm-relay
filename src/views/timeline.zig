@@ -35,7 +35,9 @@ pub const Entry = union(enum) {
     /// folded: no need to open it to see why.
     err: []const u8,
     /// An edit's lines: small ones always, any as its step is opened.
-    diff: struct { lines: []const git.DiffLine, max: ?usize },
+    /// `whole`: where a click on a folded run keeps that the lines show
+    /// whole (a step key); null where they always do.
+    diff: struct { lines: []const git.DiffLine, max: ?usize, whole: ?usize = null },
     /// A command opened: all of it and what it printed, in a card.
     run: *Tool,
     /// A subagent's own log, folded under the step that started it.
@@ -120,7 +122,7 @@ pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []co
                 const can = results.opens(it.tool);
                 const o = can and turns.stepOpen(s, turn, at + n);
                 out.append(ar, .{ .step = .{ .tool = it.tool, .more = 0, .group = if (can) at + n else null, .open = o } }) catch {};
-                if (o) openedDetail(ar, &out, it.tool);
+                if (o) openedDetail(ar, &out, s, turn, at + n, it.tool);
             }
             i += run;
             continue;
@@ -139,7 +141,7 @@ pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []co
         out.append(ar, .{ .step = .{ .tool = tool, .more = more, .group = if (more > 0 or can_open) key else null, .open = open_now, .summary = summary } }) catch {};
         if (tool.children.items.len > 0) out.append(ar, .{ .agent = .{ .tool = tool, .at = at, .open = turns.stepOpen(s, turn, at) } }) catch {};
         if (open_now) {
-            openedDetail(ar, &out, tool);
+            openedDetail(ar, &out, s, turn, key, tool);
             continue;
         }
         // Folded, a step shows nothing under it, as Claude's own log has
@@ -159,12 +161,18 @@ const group_bit: usize = 1 << 30;
 const live_bit: usize = 1 << 29;
 /// A subagent's log, drawn with its own turn numbers.
 const sub_bit: usize = 1 << 31;
+/// Where an opened edit keeps that its unchanged lines show whole.
+const whole_bit: usize = 1 << 28;
 
 /// What an opened step shows: an edit's lines; a command, all of it and
 /// what it printed; anything else, the start of what it gave back.
-fn openedDetail(ar: std.mem.Allocator, out: *std.ArrayList(Entry), tool: *Tool) void {
+fn openedDetail(ar: std.mem.Allocator, out: *std.ArrayList(Entry), s: *const Session, turn: usize, key: usize, tool: *Tool) void {
     if (std.mem.eql(u8, tool.kind, "edit") or std.mem.eql(u8, tool.kind, "move")) {
-        if (results.editLines(ar, tool)) |l| out.append(ar, .{ .diff = .{ .lines = l, .max = 400 } }) catch {};
+        if (results.editLines(ar, tool)) |l| {
+            const whole = key | whole_bit;
+            const lines = if (turns.stepOpen(s, turn, whole)) l else diff.fold(ar, l);
+            out.append(ar, .{ .diff = .{ .lines = lines, .max = 400, .whole = whole } }) catch {};
+        }
     } else if (std.mem.eql(u8, tool.kind, "execute")) {
         out.append(ar, .{ .run = tool }) catch {};
     } else {
@@ -274,7 +282,7 @@ pub fn draw(a: *App, c: *ui.Context, s: *Session, turn: usize, list: []const Ent
             .thought => |x| thought(a, c, s, turn, x, above, below and !x.open),
             .output => |body| output(c, body),
             .err => |line| errLine(c, line),
-            .diff => |d| diffRow(c, d.lines, d.max),
+            .diff => |d| if (diffRow(c, d.lines, d.max)) if (d.whole) |w| turns.toggleStep(a, s, turn, w),
             .run => |x| runCard(a, c, s, x),
             .agent => |x| agent(a, c, s, turn, x.tool, x.at, x.open, asking),
             .step => |x| {
@@ -419,14 +427,16 @@ fn output(c: *ui.Context, body: []const u8) void {
 }
 
 /// An edit's lines, under its step.
-fn diffRow(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) void {
+/// True when a folded run was clicked.
+fn diffRow(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) bool {
     const pad = ui.div(c).wFull().pl(32).pr(6).pt(2).pb(8);
     defer pad.end();
     // A pixel in, so its lines' colours leave the border whole.
     const box = ui.div(c).column().wFull().p(1).rounded(8).border(t.line).clip();
     defer box.end();
-    diff.block(c, lines, max);
+    const clicked = diff.block(c, lines, max);
     if (max) |m| if (lines.len > m) diff.moreLines(c, lines.len - m);
+    return clicked;
 }
 
 /// A command opened, as Claude Code's own log boxes it: the whole command
@@ -554,7 +564,9 @@ pub fn stepColor(x: *const Tool) ui.Color {
 }
 
 fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize, group: ?usize, open: bool, above: bool, below: bool, waiting: bool, summary: ?[]const u8) void {
-    const words: [2][]const u8 = if (summary) |line| .{ line, "" } else if (waiting) tools.awaiting(x) else tools.step(x);
+    var words: [2][]const u8 = if (summary) |line| .{ line, "" } else if (waiting) tools.awaiting(x) else tools.step(x);
+    // A task for another agent here: the agent by its name.
+    if (summary == null and tools.relayed(x)) words[0] = a.agentName(words[0]);
     const bad = tools.failed(x);
     const now = tools.live(x) and !waiting;
     const tone = if (bad) t.red_900 else if (now) t.gray_900 else t.gray_700;
@@ -592,6 +604,8 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
         }
         if (std.mem.eql(u8, x.kind, "edit") and !bad) if (tools.editStat(c.alloc(), x)) |st| comp.stat(c, st[0], st[1]);
         if (more == 0 and summary == null and !deleg) stepStat(c, x);
+        // Allowed by the app, not by a click: a shield says so.
+        if (more == 0 and s.allowed_ahead.contains(x.id)) comp.icon(c, "shield", .{ .size = 12, .color = t.gray_600 });
         if (more > 0 and summary == null) ui.text(c, c.print("+{d} more", .{more}), .{ .size = 12, .color = t.gray_700 });
         // Whatever opens says so with its chevron, folded until clicked.
         if (group != null) chevron(c, open, if (hot) t.gray_1000 else t.gray_700);

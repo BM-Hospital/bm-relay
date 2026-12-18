@@ -37,6 +37,11 @@ pub const Saved = struct {
     model: []const u8 = "",
     /// Answers pinned in it, by turn, the first first.
     pins: []const Pin = &.{},
+    /// The bot it was started as; whether it leads other agents; the
+    /// session that handed it its task.
+    bot: []const u8 = "",
+    lead: bool = false,
+    parent: []const u8 = "",
 };
 
 pub const Mcp = struct {
@@ -60,6 +65,8 @@ pub const Bot = struct {
     persona: []const u8 = "",
     /// Where its sessions run; the open folder when empty.
     folder: []const u8 = "",
+    /// It leads: it may hand work to the other agents here.
+    lead: bool = false,
 };
 
 /// The models an agent offered, kept so the menu can list them before a
@@ -84,6 +91,9 @@ pub const Data = struct {
     agent_options: []const KV = &.{},
     instructions: []const u8 = "",
     mute: bool = false,
+    /// Calls that only read (files, searches, thinking) go ahead without
+    /// asking.
+    read_freely: bool = true,
     /// The agent new sessions use.
     agent: []const u8 = "claude",
     /// The default agents this file has been offered: one added to the
@@ -252,6 +262,9 @@ pub const Store = struct {
             if (with.updated != 0) x.updated = with.updated;
             if (with.model.len > 0) x.model = s.dupe(with.model);
             if (with.name.len > 0) x.name = s.dupe(with.name);
+            if (with.bot.len > 0) x.bot = s.dupe(with.bot);
+            if (with.parent.len > 0) x.parent = s.dupe(with.parent);
+            if (with.lead) x.lead = true;
             s.data.sessions = list.items;
             return;
         };
@@ -262,6 +275,8 @@ pub const Store = struct {
         n.title = s.dupe(with.title);
         n.model = s.dupe(with.model);
         n.name = s.dupe(with.name);
+        n.bot = s.dupe(with.bot);
+        n.parent = s.dupe(with.parent);
         list.append(s.a(), n) catch return;
         s.data.sessions = list.items;
     }
@@ -295,7 +310,7 @@ pub const Store = struct {
 
     pub fn setBots(s: *Store, list: []const Bot) void {
         const out = s.a().alloc(Bot, list.len) catch return;
-        for (list, out) |x, *o| o.* = .{ .id = s.dupe(x.id), .name = s.dupe(x.name), .agent = s.dupe(x.agent), .persona = s.dupe(x.persona), .folder = s.dupe(x.folder) };
+        for (list, out) |x, *o| o.* = .{ .id = s.dupe(x.id), .name = s.dupe(x.name), .agent = s.dupe(x.agent), .persona = s.dupe(x.persona), .folder = s.dupe(x.folder), .lead = x.lead };
         s.data.bots = out;
     }
 

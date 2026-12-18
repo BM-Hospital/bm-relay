@@ -202,8 +202,6 @@ fn clean(a: *App, c: *ui.Context, st: *State) void {
 
 fn diffView(a: *App, c: *ui.Context, st: *State, open: git.Change) void {
     if (st.err) |e| ui.text(c, e, .{ .size = 13, .color = t.red_900, .wrap = true });
-    const limit: usize = if (st.full) st.diff.len else changes.diff_lines;
-    const hidden = st.diff.len -| limit;
     {
         const card = fileCard(c);
         defer card.end();
@@ -221,8 +219,11 @@ fn diffView(a: *App, c: *ui.Context, st: *State, open: git.Change) void {
             }
         }
         k.hairline(c);
-        diff.block(c, st.diff, limit);
-        if (hidden > 0 and diff.showMore(c, hidden)) st.full = true;
+        // Long unchanged runs fold until the file is shown whole.
+        const lines = if (st.full) st.diff else diff.fold(c.alloc(), st.diff);
+        const shown = if (st.full) lines.len else @min(lines.len, changes.diff_lines);
+        if (diff.block(c, lines, shown)) st.full = true;
+        if (lines.len > shown and diff.showMore(c, lines.len - shown)) st.full = true;
     }
     for (st.list) |ch| {
         if (st.isOpen(ch)) continue;

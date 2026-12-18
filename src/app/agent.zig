@@ -13,6 +13,7 @@ const transcript = @import("../model/transcript.zig");
 const tools = @import("../model/tools.zig");
 const turns = @import("turns.zig");
 const npx = @import("../host/npx.zig");
+const orchestra = @import("orchestra.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -185,7 +186,7 @@ fn greeted(a: *App, conn: *rpc.Conn, op: *Op, s: *Session) void {
     park(a, s.agent, ws);
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
-    const servers = mcpServers(a, arena.allocator(), s.caps);
+    const servers = mcpServers(a, arena.allocator(), s);
     switch (op.open) {
         .load => {
             const id = s.id orelse return op.free();
@@ -249,7 +250,7 @@ pub fn create(a: *App, s: *Session) void {
     s.opening = true;
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
-    const servers = mcpServers(a, arena.allocator(), s.caps);
+    const servers = mcpServers(a, arena.allocator(), s);
     const op = Op.make(a, s, .new);
     const text = instructionsFor(a, arena.allocator(), s);
     const Params = struct {
@@ -300,8 +301,11 @@ fn metaPrompt(a: std.mem.Allocator, text: []const u8) ?json.Value {
 }
 
 /// The MCP servers set up in Settings, as ACP passes them to a session.
-fn mcpServers(a: *App, ar: std.mem.Allocator, caps: proto.Capabilities) json.Value {
+fn mcpServers(a: *App, ar: std.mem.Allocator, s: *Session) json.Value {
+    const caps = s.caps;
     var list = std.json.Array.init(ar);
+    // A lead's own: the relay, to hand work to the other agents.
+    if (orchestra.server(a, ar, s, caps.mcp_http)) |relay| list.append(relay) catch {};
     for (a.store.data.mcp) |m| {
         if (m.off) continue;
         var o: std.json.ObjectMap = .empty;
@@ -348,7 +352,7 @@ fn resumed(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
     defer arena.deinit();
     op.keep_turns = false;
     replayInto(a, s);
-    conn.request("session/load", .{ .sessionId = id, .cwd = ws.path, .mcpServers = mcpServers(a, arena.allocator(), s.caps) }, .{ .ctx = op, .func = opened });
+    conn.request("session/load", .{ .sessionId = id, .cwd = ws.path, .mcpServers = mcpServers(a, arena.allocator(), s) }, .{ .ctx = op, .func = opened });
 }
 
 fn opened(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
@@ -563,6 +567,16 @@ fn permission(a: *App, s: *Session, conn: *rpc.Conn, id: json.Value, params: ?js
     const opts = proto.permissionOptions(ar, params);
     for (opts) |*o| o.* = .{ .id = ar.dupe(u8, o.id) catch "", .name = ar.dupe(u8, o.name) catch "", .kind = ar.dupe(u8, o.kind) catch "" };
     p.options = opts;
+    if (ahead(a, s, p)) |opt| {
+        conn.respond(p.request, .{ .outcome = .{ .outcome = "selected", .optionId = opt } });
+        if (!s.allowed_ahead.contains(p.tool.id)) if (a.gpa.dupe(u8, p.tool.id)) |k| {
+            s.allowed_ahead.put(a.gpa, k, {}) catch a.gpa.free(k);
+        } else |_| {};
+        p.arena.deinit();
+        a.gpa.destroy(p);
+        a.redraw();
+        return;
+    }
     const cwd = if (a.workspaceOf(s)) |w| w.path else "";
     p.preview = tools.editPreview(ar, a.io, &p.tool, cwd);
     s.permission = p;
@@ -582,18 +596,33 @@ fn onExited(ctx: *anyopaque, conn: *rpc.Conn, why: []const u8) void {
     s.dropReplay();
     const msg = a.print("{s} stopped: {s}", .{ a.agentName(s.agent), why });
     if (s.thread.running()) s.thread.finish(.{ .err = msg }, a.now());
+    orchestra.agentGone(a, s, msg);
     s.setError(msg);
     a.redraw();
+}
+
+/// The option that lets `p` go ahead unasked: a call that only reads (when
+/// the settings allow that), or one an Always allow of this session covers.
+fn ahead(a: *App, s: *Session, p: *const state.Pending) ?[]const u8 {
+    const opt = p.optionOf("allow_once") orelse p.optionOf("allow_always") orelse return null;
+    if (a.store.data.read_freely and tools.onlyReads(&p.tool)) return opt;
+    var buf: [256]u8 = undefined;
+    const g = tools.grant(&buf, &p.tool);
+    for (s.grants.items) |x| if (std.mem.eql(u8, x, g)) return opt;
+    return null;
 }
 
 /// Answers the waiting approval with the option of `kind`, or cancels it.
 pub fn answerPermission(a: *App, s: *Session, kind: ?[]const u8) void {
     const p = s.permission orelse return;
     const conn = s.conn orelse return s.clearPermission();
-    const chosen: ?[]const u8 = if (kind) |k| p.optionOf(k) else null;
+    // Always allow, of an agent that offers no such option: allowed once,
+    // and the app allows the like of it from now on itself.
+    const always = if (kind) |k| std.mem.eql(u8, k, "allow_always") else false;
+    const chosen: ?[]const u8 = if (kind) |k| p.optionOf(k) orelse (if (always) p.optionOf("allow_once") else null) else null;
     if (chosen) |opt| {
         conn.respond(p.request, .{ .outcome = .{ .outcome = "selected", .optionId = opt } });
-        if (std.mem.eql(u8, kind.?, "allow_always")) {
+        if (always) {
             var buf: [256]u8 = undefined;
             const g = tools.grant(&buf, &p.tool);
             var dup = false;

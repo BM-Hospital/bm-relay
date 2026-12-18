@@ -25,6 +25,7 @@ pub const State = struct {
     /// The form's agent and folder, by their place in the choices.
     agent: usize = 0,
     folder: usize = 0,
+    lead: bool = false,
     /// Each agent's readiness, as found at `checked`.
     ready: std.ArrayList(check.Readiness) = .empty,
     checked: i64 = 0,
@@ -139,7 +140,17 @@ fn agentRow(a: *App, c: *ui.Context, ag: store_mod.Agent, ready: check.Readiness
         defer d.end();
         ui.text(c, detail, .{ .size = 12, .mono = ready != .sign_in, .color = if (ready == .sign_in) t.amber_900 else t.gray_700 });
     }
-    if (ready != .missing and comp.outlineButton(c, "New chat", null)) sessions.startWith(a, ag.id, null);
+    if (ready != .missing) {
+        // A chat that may hand work to the other agents here.
+        const lead = ui.div(c).row().h(28).px(10).gap(6).itemsCenter().rounded(7).hover(t.alpha_200).control();
+        comp.icon(c, "users", .{ .size = 13, .color = t.pink_900 });
+        ui.text(c, "Lead", .{ .size = 13, .weight = .medium, .color = t.pink_900 });
+        lead.end();
+        if (lead.hovered()) c.cursor = .hand;
+        ui.tooltip(c, lead.interaction(), "A chat that can hand tasks to the other agents here, side by side");
+        if (comp.press(lead)) sessions.startWith(a, ag.id, null, true);
+        if (comp.outlineButton(c, "New chat", null)) sessions.startWith(a, ag.id, null, false);
+    }
 }
 
 fn botList(a: *App, c: *ui.Context) void {
@@ -179,6 +190,7 @@ fn botRow(a: *App, c: *ui.Context, b: Bot, i: usize) void {
             defer line.end();
             ui.text(c, b.name, .{ .size = 14, .weight = .medium });
             comp.pill(c, a.agentName(b.agent), agentColor(b.agent));
+            if (b.lead) comp.pill(c, "Lead", t.pink_900);
             if (b.folder.len > 0) ui.text(c, std.fs.path.basename(b.folder), .{ .size = 12, .color = t.gray_700 });
         }
         const d = ui.div(c).wFull().clip();
@@ -188,7 +200,7 @@ fn botRow(a: *App, c: *ui.Context, b: Bot, i: usize) void {
     }
     if (a.bots.edit == null and comp.textButton(c, "Edit")) startEdit(a, i);
     if (comp.outlineButton(c, "Chat", null)) {
-        if (a.store.agent(b.agent) != null) sessions.startWith(a, b.agent, b.id);
+        if (a.store.agent(b.agent) != null) sessions.startWith(a, b.agent, b.id, false);
     }
 }
 
@@ -212,8 +224,10 @@ fn startEdit(a: *App, i: usize) void {
     const ags = choices(a, arena.allocator());
     s.agent = 0;
     s.folder = 0;
+    s.lead = false;
     if (i < a.store.data.bots.len) {
         const b = a.store.data.bots[i];
+        s.lead = b.lead;
         s.name.set(b.name);
         s.persona = ui.TextArea.init(a.gpa, b.persona);
         for (ags, 0..) |ag, j| if (std.mem.eql(u8, ag.id, b.agent)) {
@@ -273,6 +287,12 @@ fn form(a: *App, c: *ui.Context, i: usize) void {
         });
     }
     rows.footnote(c, "Claude Code and fx take the manner with the session; the other agents are told it ahead of the first prompt. Settings' instructions come first.");
+    {
+        const g = ui.div(c).row().wFull().gap(12).itemsCenter();
+        defer g.end();
+        rows.rowText(c, "Leads other agents", "It may hand tasks to the agents and bots here, side by side");
+        if (comp.switchOn(c, s.lead)) s.lead = !s.lead;
+    }
     const r = ui.div(c).row().wFull().gap(8).itemsCenter();
     defer r.end();
     if (!adding and comp.textButton(c, "Remove")) return remove(a, i);
@@ -302,6 +322,7 @@ fn save(a: *App, i: usize, ags: []const store_mod.Agent) void {
         .agent = agent_id,
         .persona = std.mem.trim(u8, persona, " \r\n\t"),
         .folder = folder,
+        .lead = s.lead,
     };
     if (i < list.items.len) list.items[i] = bot else list.append(ar, bot) catch return;
     a.store.setBots(list.items);

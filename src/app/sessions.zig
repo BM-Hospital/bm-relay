@@ -50,6 +50,11 @@ pub fn listSaved(a: *App, w: *Workspace) void {
         s.saved_title = a.gpa.dupe(u8, if (rec.title.len > 0) rec.title else "Untitled session") catch null;
         s.updated = rec.updated;
         s.loaded = false;
+        if (rec.bot.len > 0) s.bot = a.gpa.dupe(u8, rec.bot) catch null;
+        if (rec.parent.len > 0) s.parent_id = a.gpa.dupe(u8, rec.parent) catch null;
+        s.lead = rec.lead;
+        // A task's session opened again later: a session of its own now.
+        if (s.parent_id != null) s.depth = 1;
         w.sessions.append(a.gpa, s) catch {};
     }
     sortSessions(w);
@@ -293,8 +298,9 @@ pub fn newSessionIn(a: *App, w: *Workspace) void {
 }
 
 /// A new session on agent `agent_id`, as bot `bot_id` when given, in its
-/// folder (the bot's, else the open one).
-pub fn startWith(a: *App, agent_id: []const u8, bot_id: ?[]const u8) void {
+/// folder (the bot's, else the open one). `lead`: it may hand work to the
+/// other agents (as it may when its bot leads).
+pub fn startWith(a: *App, agent_id: []const u8, bot_id: ?[]const u8, lead: bool) void {
     const bot = if (bot_id) |id| a.store.bot(id) else null;
     var w: ?*Workspace = null;
     if (bot) |b| if (b.folder.len > 0) {
@@ -308,6 +314,7 @@ pub fn startWith(a: *App, agent_id: []const u8, bot_id: ?[]const u8) void {
     a.folder = a.workspaceIndex(ws);
     const s = Session.create(a.gpa, a.newKey(), agent_id);
     if (bot_id) |id| s.bot = a.gpa.dupe(u8, id) catch null;
+    s.lead = lead or (if (bot) |b| b.lead else false);
     ws.sessions.insert(a.gpa, 0, s) catch return s.destroy();
     show(a, s);
     agent.connect(a, s, ws, .new);

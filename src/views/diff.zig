@@ -14,9 +14,51 @@ const code: ui.TextStyle = .{ .size = 12, .mono = true };
 const number_w = 40;
 const end_pad = 12;
 
+/// Unchanged lines kept about a change when the rest of their run folds.
+pub const margin = 3;
+/// The fewest unchanged lines a fold hides: fewer show as they are.
+pub const min_fold = 6;
+
+/// `lines` with each long run of unchanged ones cut to `margin` lines at
+/// either end (none at the start or end of the file), a `.fold` line in
+/// place of the rest. `lines` itself when nothing folds.
+pub fn fold(a: std.mem.Allocator, lines: []const git.DiffLine) []const git.DiffLine {
+    var changed = false;
+    for (lines) |l| if (l.kind == .added or l.kind == .removed) {
+        changed = true;
+        break;
+    };
+    if (!changed) return lines;
+    var out: std.ArrayList(git.DiffLine) = .empty;
+    var any = false;
+    var i: usize = 0;
+    while (i < lines.len) {
+        if (lines[i].kind != .context) {
+            out.append(a, lines[i]) catch return lines;
+            i += 1;
+            continue;
+        }
+        var e = i;
+        while (e < lines.len and lines[e].kind == .context) e += 1;
+        const before: usize = if (i == 0 or lines[i - 1].kind == .hunk) 0 else margin;
+        const after: usize = if (e == lines.len or lines[e].kind == .hunk) 0 else margin;
+        const run = e - i;
+        if (run >= before + after + min_fold) {
+            out.appendSlice(a, lines[i .. i + before]) catch return lines;
+            const first = lines[i + before];
+            out.append(a, .{ .kind = .fold, .old = run - before - after, .new = first.new, .text = "" }) catch return lines;
+            out.appendSlice(a, lines[e - after .. e]) catch return lines;
+            any = true;
+        } else out.appendSlice(a, lines[i..e]) catch return lines;
+        i = e;
+    }
+    return if (any) out.items else lines;
+}
+
 /// Draws at most `max` lines of `lines` (all of them when null): the
-/// numbers stay where they are as the text scrolls sideways.
-pub fn block(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) void {
+/// numbers stay where they are as the text scrolls sideways. True when a
+/// folded run was clicked: the caller shows the lines whole.
+pub fn block(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) bool {
     const shown = lines[0..@min(lines.len, max orelse lines.len)];
     const box = ui.div(c).row().wFull().bg(t.background_200);
     defer box.end();
@@ -33,8 +75,29 @@ pub fn block(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) void {
     const wide = width(c, shown);
     const col = ui.div(c).column().w(@max(room, wide)).pt(6).pb(if (room > 0 and wide > room + 0.5) 14 else 6);
     defer col.end();
-    for (shown) |l| text(c, l);
+    var clicked = false;
+    for (shown) |l| {
+        if (l.kind == .fold) {
+            if (foldRow(c, l)) clicked = true;
+        } else text(c, l);
+    }
+    return clicked;
 }
+
+/// "⋯ 24 unchanged lines", where a run folded: a click shows them all.
+fn foldRow(c: *ui.Context, l: git.DiffLine) bool {
+    const n = l.old orelse 0;
+    const row = ui.div(c).row().wFull().h(fold_h).pr(end_pad).gap(8).itemsCenter().bg(t.alpha_100).control();
+    const hot = row.hovered();
+    const tone = if (hot) t.blue_900 else t.gray_700;
+    ui.text(c, "\u{22EF}", .{ .size = 12, .color = tone });
+    ui.text(c, c.print("{d} unchanged line{s}", .{ n, if (n == 1) "" else "s" }), .{ .size = 12, .color = tone });
+    row.end();
+    if (hot) c.cursor = .hand;
+    return row.clicked();
+}
+
+const fold_h = 26;
 
 /// How wide the text of the block's longest line is drawn, the room after it included.
 pub fn width(c: *ui.Context, lines: []const git.DiffLine) f32 {
@@ -60,6 +123,7 @@ const Look = struct { ground: ?ui.Color, tone: ui.Color, number: ?usize, h: f32 
 fn look(l: git.DiffLine) Look {
     return switch (l.kind) {
         .hunk => .{ .ground = null, .tone = t.gray_700, .number = null, .h = 26 },
+        .fold => .{ .ground = t.alpha_100, .tone = t.gray_700, .number = null, .h = fold_h },
         .added => .{ .ground = added_ground, .tone = t.green_900, .number = l.new, .h = 22 },
         .removed => .{ .ground = removed_ground, .tone = t.red_900, .number = l.old, .h = 22 },
         else => .{ .ground = null, .tone = t.gray_600, .number = l.new, .h = 22 },
@@ -80,7 +144,7 @@ fn text(c: *ui.Context, l: git.DiffLine) void {
     if (k.ground) |g| _ = row.bg(g);
     defer row.end();
     const color = switch (l.kind) {
-        .hunk => t.gray_700,
+        .hunk, .fold => t.gray_700,
         .context => t.gray_900,
         else => t.gray_1000,
     };
@@ -124,4 +188,27 @@ test "tabs become four spaces" {
     defer arena.deinit();
     try std.testing.expectEqualStrings("a    b", untab(arena.allocator(), "a\tb"));
     try std.testing.expectEqualStrings("ab", untab(arena.allocator(), "ab"));
+}
+
+test "long unchanged runs fold, keeping three lines about each change" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var old: std.ArrayList(u8) = .empty;
+    var new: std.ArrayList(u8) = .empty;
+    for (0..30) |i| {
+        try old.print(a, "line {d}\n", .{i});
+        try new.print(a, "line {d}{s}\n", .{ i, if (i == 15) "!" else "" });
+    }
+    const all = git.lineDiff(a, old.items, new.items, null);
+    const f = fold(a, all);
+    // 15 before the change: 3 kept; 14 after: 3 kept.
+    try std.testing.expectEqual(git.Line.fold, f[0].kind);
+    try std.testing.expectEqual(@as(?usize, 12), f[0].old);
+    try std.testing.expectEqual(git.Line.fold, f[f.len - 1].kind);
+    try std.testing.expectEqual(@as(?usize, 11), f[f.len - 1].old);
+    try std.testing.expectEqual(@as(usize, 1 + 3 + 2 + 3 + 1), f.len);
+    // A short run, and a diff of no change, stay whole.
+    const short = git.lineDiff(a, "a\nb\nc\n", "a\nB\nc\n", null);
+    try std.testing.expectEqual(short.ptr, fold(a, short).ptr);
 }

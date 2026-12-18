@@ -111,6 +111,11 @@ pub const App = struct {
     changes: ?changes.State = null,
     settings: settings.State = .{},
     bots: @import("../views/bots.zig").State = .{},
+    /// The MCP server lead sessions hand work out through, once one needs it.
+    relay: ?*@import("../host/relay.zig").Server = null,
+    /// The work they handed out (`orchestra`), the oldest first.
+    tasks: std.ArrayList(*@import("orchestra.zig").Task) = .empty,
+    next_task: u32 = 1,
     home_tab: state.HomeTab = .recent,
     toasts: ui.Toasts = .{},
 
@@ -251,6 +256,7 @@ pub const App = struct {
     }
 
     pub fn deinit(a: *App) void {
+        @import("orchestra.zig").deinit(a);
         if (a.prompt_edit) |*e| e.text.deinit();
         if (a.branch_list) |l| @import("../host/git.zig").freeList(a.gpa, l);
         if (a.branch_remote) |l| @import("../host/git.zig").freeList(a.gpa, l);

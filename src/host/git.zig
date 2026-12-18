@@ -31,7 +31,9 @@ pub const Change = struct {
     removed: usize,
 };
 
-pub const Line = enum { context, added, removed, hunk };
+/// `fold`: a run of unchanged lines the view leaves out, `old` of them
+/// from line `new` on (see views/diff.zig).
+pub const Line = enum { context, added, removed, hunk, fold };
 
 pub const DiffLine = struct {
     kind: Line,

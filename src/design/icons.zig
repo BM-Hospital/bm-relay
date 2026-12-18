@@ -29,6 +29,8 @@ pub const all = [_]Icon{
     .{ .name = "plus-lg", .svg = lucide.svg("plus") },
     .{ .name = "settings", .svg = lucide.svg("settings") },
     .{ .name = "shield", .svg = lucide.svg("shield") },
+    .{ .name = "users", .svg = lucide.svg("users") },
+    .{ .name = "corner-down-right", .svg = lucide.svg("corner-down-right") },
     .{ .name = "chevron-down", .svg = lucide.svg("chevron-down") },
     .{ .name = "chevron-right", .svg = lucide.svg("chevron-right") },
     .{ .name = "chevron-left", .svg = lucide.svg("chevron-left") },
