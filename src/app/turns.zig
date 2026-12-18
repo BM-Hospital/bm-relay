@@ -9,6 +9,7 @@ const json = @import("../acp/json.zig");
 const git = @import("../host/git.zig");
 const jobs = @import("../host/jobs.zig");
 const sessions = @import("sessions.zig");
+const agent = @import("agent.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -274,6 +275,17 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
     defer arena.deinit();
     const ar = arena.allocator();
     var blocks = std.json.Array.init(ar);
+    // An agent that takes no instructions with its session is told them
+    // ahead of its first prompt; the thread shows only what was typed.
+    if (s.thread.turns.items.len == 0 and !agent.takesInstructions(a, s)) {
+        const told = agent.instructionsFor(a, ar, s);
+        if (told.len > 0) {
+            var o: std.json.ObjectMap = .empty;
+            o.put(ar, "type", .{ .string = "text" }) catch {};
+            o.put(ar, "text", .{ .string = std.fmt.allocPrint(ar, "<instructions>\n{s}\n</instructions>\n\n", .{told}) catch told }) catch {};
+            blocks.append(.{ .object = o }) catch {};
+        }
+    }
     if (prompt.len > 0) {
         var o: std.json.ObjectMap = .empty;
         o.put(ar, "type", .{ .string = "text" }) catch {};

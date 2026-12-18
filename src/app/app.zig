@@ -110,6 +110,7 @@ pub const App = struct {
     palette: palette.State = .{},
     changes: ?changes.State = null,
     settings: settings.State = .{},
+    bots: @import("../views/bots.zig").State = .{},
     home_tab: state.HomeTab = .recent,
     toasts: ui.Toasts = .{},
 
@@ -269,6 +270,7 @@ pub const App = struct {
         a.menu_text.deinit(a.gpa);
         if (a.changes) |*c| c.deinit(a.gpa);
         a.settings.deinit(a.gpa);
+        a.bots.deinit(a.gpa);
         a.palette.deinit(a.gpa);
         if (a.first_prompt) |p| a.gpa.free(p);
         a.store.deinit();

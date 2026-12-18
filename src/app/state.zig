@@ -99,6 +99,9 @@ pub const Session = struct {
     id: ?[]u8 = null,
     agent: []u8,
     saved_title: ?[]u8 = null,
+    /// The bot it was started as (`Store.bot`): its manner goes to the agent
+    /// with the session.
+    bot: ?[]u8 = null,
     updated: i64 = 0,
     /// Its turns have been loaded (or it is new).
     loaded: bool = true,
@@ -178,6 +181,7 @@ pub const Session = struct {
         if (s.id) |x| gpa.free(x);
         gpa.free(s.agent);
         if (s.saved_title) |x| gpa.free(x);
+        if (s.bot) |x| gpa.free(x);
         s.thread.deinit();
         s.dropReplay();
         s.options.deinit();
@@ -386,7 +390,7 @@ pub const Workspace = struct {
     }
 };
 
-pub const Page = enum { session, settings };
+pub const Page = enum { session, settings, agents };
 pub const HomeTab = enum { recent, running, history, archived };
 
 /// Which popover of the composer is open.

@@ -139,6 +139,7 @@ fn resizeHandle(a: *App, c: *ui.Context) void {
 
 fn page(a: *App, c: *ui.Context) void {
     if (a.page == .settings) return settings.draw(a, c);
+    if (a.page == .agents) return @import("bots.zig").draw(a, c);
     const s = a.active orelse return home.draw(a, c);
     if (s.isEmpty() and s.err == null) return home.draw(a, c);
     if (s.isEmpty()) {

@@ -251,7 +251,7 @@ pub fn create(a: *App, s: *Session) void {
     defer arena.deinit();
     const servers = mcpServers(a, arena.allocator(), s.caps);
     const op = Op.make(a, s, .new);
-    const text = std.mem.trim(u8, a.store.data.instructions, " \r\n\t");
+    const text = instructionsFor(a, arena.allocator(), s);
     const Params = struct {
         cwd: []const u8,
         mcpServers: json.Value,
@@ -259,7 +259,7 @@ pub fn create(a: *App, s: *Session) void {
         _meta: ?json.Value = null,
     };
     var p: Params = .{ .cwd = ws.path, .mcpServers = servers };
-    if (text.len > 0) {
+    if (text.len > 0 and takesInstructions(a, s)) {
         if (std.mem.eql(u8, s.agent, "fx")) {
             p.systemPrompt = &.{.{ .text = text }};
         } else {
@@ -268,6 +268,26 @@ pub fn create(a: *App, s: *Session) void {
     }
     conn.request("session/new", p, .{ .ctx = op, .func = opened });
     a.redraw();
+}
+
+/// What a session is told before its first prompt: Settings' instructions,
+/// then the manner of the bot it was started as.
+pub fn instructionsFor(a: *App, ar: std.mem.Allocator, s: *const Session) []const u8 {
+    const own = std.mem.trim(u8, a.store.data.instructions, " \r\n\t");
+    const bot = if (s.bot) |id| a.store.bot(id) else null;
+    const manner = if (bot) |b| std.mem.trim(u8, b.persona, " \r\n\t") else "";
+    if (manner.len == 0) return own;
+    if (own.len == 0) return manner;
+    return std.fmt.allocPrint(ar, "{s}\n\n{s}", .{ own, manner }) catch own;
+}
+
+/// Whether the agent of `s` takes instructions with the session: fx as
+/// its system prompt, Claude Code appended to its own. Others are told
+/// them in the first prompt.
+pub fn takesInstructions(a: *App, s: *const Session) bool {
+    if (std.mem.eql(u8, s.agent, "fx")) return true;
+    const ag = a.store.agent(s.agent) orelse return false;
+    return runsClaudeCode(ag.command);
 }
 
 /// `_meta.systemPrompt.append`, which Claude Code's adapter reads.

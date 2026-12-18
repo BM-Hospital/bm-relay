@@ -121,6 +121,7 @@ fn nav(a: *App, c: *ui.Context) void {
     if (navRow(c, "compose", "New session", ui.keys.label("⌘N"), home, t.green_900)) sessions.newSession(a);
     if (navRow(c, "search", "Search", ui.keys.label("⌘K"), a.palette.open, t.blue_900)) palette.toggle(a);
     if (navRow(c, "folder", "Open folder", ui.keys.label("⌘O"), false, t.amber_900)) sessions.openFolder(a);
+    if (navRow(c, "bot", "Agents", "", a.page == .agents, t.pink_900)) @import("bots.zig").open(a);
 }
 
 fn noWorkspaces(c: *ui.Context) void {
@@ -504,6 +505,7 @@ fn newHeader(a: *App, c: *ui.Context, w: *Workspace, label: []const u8) void {
 
 pub fn header(a: *App, c: *ui.Context) void {
     if (a.page == .settings) return plainHeader(c, "Settings");
+    if (a.page == .agents) return plainHeader(c, "Agents");
     const w = a.workspace() orelse return plainHeader(c, "Welcome");
     const s = a.active orelse return plainHeader(c, w.name);
     if (s.isEmpty()) return newHeader(a, c, w, c.print("{s} · New session on {s}", .{ w.name, a.agentName(s.agent) }));

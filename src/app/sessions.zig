@@ -292,6 +292,28 @@ pub fn newSessionIn(a: *App, w: *Workspace) void {
     a.redraw();
 }
 
+/// A new session on agent `agent_id`, as bot `bot_id` when given, in its
+/// folder (the bot's, else the open one).
+pub fn startWith(a: *App, agent_id: []const u8, bot_id: ?[]const u8) void {
+    const bot = if (bot_id) |id| a.store.bot(id) else null;
+    var w: ?*Workspace = null;
+    if (bot) |b| if (b.folder.len > 0) {
+        for (a.workspaces.items) |x| if (std.mem.eql(u8, x.path, b.folder)) {
+            w = x;
+        };
+    };
+    if (w == null) w = a.workspace() orelse if (a.workspaces.items.len > 0) a.workspaces.items[0] else null;
+    const ws = w orelse return openFolder(a);
+    a.page = .session;
+    a.folder = a.workspaceIndex(ws);
+    const s = Session.create(a.gpa, a.newKey(), agent_id);
+    if (bot_id) |id| s.bot = a.gpa.dupe(u8, id) catch null;
+    ws.sessions.insert(a.gpa, 0, s) catch return s.destroy();
+    show(a, s);
+    agent.connect(a, s, ws, .new);
+    a.redraw();
+}
+
 fn show(a: *App, s: *Session) void {
     a.active = s;
     if (a.workspaceOf(s)) |w| a.folder = a.workspaceIndex(w);

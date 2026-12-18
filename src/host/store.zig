@@ -51,6 +51,17 @@ pub const Mcp = struct {
     off: bool = false,
 };
 
+/// A bot: one of the agents with a name, a manner of its own (what it is
+/// told before anything else) and, if it was given one, its folder.
+pub const Bot = struct {
+    id: []const u8,
+    name: []const u8,
+    agent: []const u8,
+    persona: []const u8 = "",
+    /// Where its sessions run; the open folder when empty.
+    folder: []const u8 = "",
+};
+
 /// The models an agent offered, kept so the menu can list them before a
 /// session of that agent runs.
 pub const Models = struct {
@@ -64,6 +75,7 @@ pub const Data = struct {
     sessions: []const Saved = &.{},
     defaults: []const KV = &.{},
     agents: []const Agent = &.{},
+    bots: []const Bot = &.{},
     mcp: []const Mcp = &.{},
     models: []const Models = &.{},
     /// Each agent's options as its last new session offered them (the JSON
@@ -279,6 +291,17 @@ pub const Store = struct {
         const out = s.a().alloc(Agent, list.len) catch return;
         for (list, out) |x, *o| o.* = .{ .id = s.dupe(x.id), .name = s.dupe(x.name), .command = s.dupeList(x.command), .off = x.off };
         s.data.agents = out;
+    }
+
+    pub fn setBots(s: *Store, list: []const Bot) void {
+        const out = s.a().alloc(Bot, list.len) catch return;
+        for (list, out) |x, *o| o.* = .{ .id = s.dupe(x.id), .name = s.dupe(x.name), .agent = s.dupe(x.agent), .persona = s.dupe(x.persona), .folder = s.dupe(x.folder) };
+        s.data.bots = out;
+    }
+
+    pub fn bot(s: *const Store, id: []const u8) ?Bot {
+        for (s.data.bots) |b| if (std.mem.eql(u8, b.id, id)) return b;
+        return null;
     }
 
     pub fn dupeList(s: *Store, list: []const []const u8) []const []const u8 {

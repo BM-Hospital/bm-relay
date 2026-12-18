@@ -174,6 +174,9 @@ test {
     _ = @import("app/storage.zig");
     _ = @import("design/components.zig");
     _ = @import("design/fx.zig");
+    _ = @import("host/agent_check.zig");
+    _ = @import("views/bots.zig");
+    _ = @import("views/bots_test.zig");
     _ = @import("views/changes.zig");
     _ = @import("views/palette.zig");
     _ = @import("views/diff.zig");
