@@ -20,13 +20,20 @@ const Session = state.Session;
 const Tool = transcript.Tool;
 const Item = transcript.Item;
 
+/// `live`: still coming, the turn's last item. `ms`: how long it went on,
+/// when it was timed here.
+pub const Thought = struct { body: []const u8, at: usize, open: bool, live: bool = false, ms: ?i64 = null };
+
 pub const Entry = union(enum) {
     say: struct { body: []const u8, at: usize },
-    thought: struct { body: []const u8, at: usize, open: bool },
+    thought: Thought,
     /// `summary`: what a folded run did, in a sentence ("Read 3 files,
     /// searched for 2 patterns"), shown instead of its first call.
     step: struct { tool: *Tool, more: usize, group: ?usize, open: bool, summary: ?[]const u8 = null },
     output: []const u8,
+    /// A failed step's first line of what went wrong, under it while it is
+    /// folded: no need to open it to see why.
+    err: []const u8,
     /// An edit's lines: small ones always, any as its step is opened.
     diff: struct { lines: []const git.DiffLine, max: ?usize },
     /// A command opened: all of it and what it printed, in a card.
@@ -54,6 +61,8 @@ fn folds(x: *const Tool, next: *const Tool) bool {
 /// (opened, they list each).
 pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []const Item) []Entry {
     var out: std.ArrayList(Entry) = .empty;
+    // The turn itself, for its thoughts' times; a subagent's log has none.
+    const own: ?*const transcript.Turn = if (turn & sub_bit == 0 and turn < s.thread.turns.items.len) s.thread.turns.items[turn] else null;
     var i: usize = 0;
     while (i < work.len) {
         const at = i;
@@ -67,10 +76,20 @@ pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []co
                 const b = std.mem.trim(u8, body.items, " \r\n\t");
                 i += 1;
                 if (b.len == 0) continue;
+                const live = if (own) |o| o.thinking(at) else false;
+                const ms = if (own) |o| o.thoughtFor(at) else null;
                 if (out.items.len > 0 and out.items[out.items.len - 1] == .thought) {
                     const last = &out.items[out.items.len - 1].thought;
                     last.body = std.fmt.allocPrint(ar, "{s}\n\n{s}", .{ last.body, b }) catch last.body;
-                } else out.append(ar, .{ .thought = .{ .body = b, .at = at, .open = turns.stepOpen(s, turn, at) } }) catch {};
+                    last.live = live;
+                    if (ms) |m| last.ms = (last.ms orelse 0) + m;
+                } else {
+                    // Open as it comes, folded once it ended: each with a
+                    // key of its own, so folding one while it came leaves the
+                    // other as it was.
+                    const open = if (live) !turns.stepOpen(s, turn, at | live_bit) else turns.stepOpen(s, turn, at);
+                    out.append(ar, .{ .thought = .{ .body = b, .at = at, .open = open, .live = live, .ms = ms } }) catch {};
+                }
                 continue;
             },
             .tool => {},
@@ -128,6 +147,7 @@ pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []co
         // last, as it prints it.
         const running = more == 0 and tools.live(tool) and std.mem.eql(u8, tool.kind, "execute");
         if (running) if (lastLines(ar, tool.output, 4)) |l| out.append(ar, .{ .output = l }) catch {};
+        if (more == 0 and tools.failed(tool)) if (firstLine(ar, tool.output)) |l| out.append(ar, .{ .err = l }) catch {};
     }
     return out.items;
 }
@@ -135,6 +155,10 @@ pub fn entries(ar: std.mem.Allocator, s: *const Session, turn: usize, work: []co
 /// Where a run of calls keeps whether it is open: apart from its first
 /// call's own key, its index in the turn.
 const group_bit: usize = 1 << 30;
+/// Where a thought keeps whether it was folded as it came.
+const live_bit: usize = 1 << 29;
+/// A subagent's log, drawn with its own turn numbers.
+const sub_bit: usize = 1 << 31;
 
 /// What an opened step shows: an edit's lines; a command, all of it and
 /// what it printed; anything else, the start of what it gave back.
@@ -168,6 +192,30 @@ fn lastLines(ar: std.mem.Allocator, text: []const u8, n: usize) ?[]const u8 {
     if (lines.items.len == 0) return null;
     std.mem.reverse([]const u8, lines.items);
     return std.mem.join(ar, "\n", lines.items) catch null;
+}
+
+/// The first line of `text` that holds something, without colours or a
+/// Markdown fence.
+fn firstLine(ar: std.mem.Allocator, text: []const u8) ?[]const u8 {
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        const l = std.mem.trim(u8, plain(ar, raw), " \t\r");
+        if (l.len == 0 or std.mem.startsWith(u8, l, "```")) continue;
+        return l;
+    }
+    return null;
+}
+
+/// How many lines of `text` hold something, a fence's aside.
+fn countLines(text: []const u8) usize {
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        const l = std.mem.trim(u8, raw, " \t\r");
+        if (l.len == 0 or std.mem.startsWith(u8, l, "```")) continue;
+        n += 1;
+    }
+    return n;
 }
 
 /// `line` without ANSI escapes (colours, the cursor's moves); itself when it
@@ -223,8 +271,9 @@ pub fn draw(a: *App, c: *ui.Context, s: *Session, turn: usize, list: []const Ent
         const below = isStep(list, i + 1);
         switch (e) {
             .say => |x| say(a, c, s, x.body),
-            .thought => |x| thought(a, c, s, turn, x.at, x.body, x.open, above, below and !x.open),
+            .thought => |x| thought(a, c, s, turn, x, above, below and !x.open),
             .output => |body| output(c, body),
+            .err => |line| errLine(c, line),
             .diff => |d| diffRow(c, d.lines, d.max),
             .run => |x| runCard(a, c, s, x),
             .agent => |x| agent(a, c, s, turn, x.tool, x.at, x.open, asking),
@@ -290,30 +339,72 @@ fn tip(c: *ui.Context, anchor: ui.Interaction, words: []const u8) void {
     ui.tooltipEnd(c, anchor);
 }
 
-fn thought(a: *App, c: *ui.Context, s: *Session, turn: usize, at: usize, body: []const u8, open: bool, above: bool, below: bool) void {
+/// "Thinking…" while it comes, open on what it thinks; then "Thought for
+/// 8s", folded.
+fn thought(a: *App, c: *ui.Context, s: *Session, turn: usize, x: Thought, above: bool, below: bool) void {
+    const body = x.body;
+    const open = x.open;
     const col = ui.div(c).column().wFull();
     defer col.end();
-    const row = ui.div(c).row().wFull().h(30).gap(10).rounded(6).hover(t.alpha_100).control();
+    const row = ui.div(c).row().wFull().h(30).px(6).gap(10).rounded(6).hover(t.alpha_100).control();
+    const hot = row.hovered();
     {
         const g = gutterOpen(c, above);
-        comp.icon(c, "ellipsis", .{ .size = 14, .color = t.purple_900.alpha(0.8) });
+        if (x.live) comp.spinner(c, 14) else comp.icon(c, "ellipsis", .{ .size = 14, .color = t.purple_900.alpha(0.8) });
         gutterClose(c, g, below);
     }
     {
         const r = ui.div(c).row().grow().w(0).hFull().gap(8).itemsCenter().clip();
         defer r.end();
-        ui.text(c, "Thought", .{ .size = 12, .color = t.gray_700 });
-        if (!open) ui.text(c, tools.firstLine(body), .{ .size = 12, .color = t.gray_600 });
-        chevron(c, open, t.gray_700);
+        var buf: [32]u8 = undefined;
+        const label = if (x.live) "Thinking…" else if (x.ms) |ms| c.print("Thought for {s}", .{thoughtTime(&buf, ms)}) else "Thought";
+        ui.text(c, label, .{ .size = 12, .color = if (x.live) t.gray_900 else t.gray_700 });
+        if (!open) {
+            const d = ui.div(c).grow().w(0).clip();
+            defer d.end();
+            ui.text(c, tools.firstLine(body), .{ .size = 12, .color = t.gray_600 });
+        }
+        chevron(c, open, if (hot) t.gray_1000 else t.gray_700);
     }
     row.end();
-    if (comp.press(row)) turns.toggleStep(a, s, turn, at);
+    if (hot) c.cursor = .hand;
+    if (comp.press(row)) turns.toggleStep(a, s, turn, if (x.live) x.at | live_bit else x.at);
     if (open) {
         const d = ui.div(c).wFull().pl(32).pr(6).pb(8);
         c.node(d.index).style.selectable = true;
         defer d.end();
         ui.text(c, body, .{ .size = 13, .color = t.gray_700, .wrap = true, .leading = 1.4 });
     }
+}
+
+/// A thought's length as Claude Code says it: "1s" at the least, then
+/// seconds, then minutes and seconds.
+fn thoughtTime(buf: []u8, ms: i64) []const u8 {
+    const secs: i64 = @max(1, @divFloor(ms + 500, 1000));
+    if (secs < 60) return std.fmt.bufPrint(buf, "{d}s", .{secs}) catch "";
+    return std.fmt.bufPrint(buf, "{d}m {d}s", .{ @divFloor(secs, 60), @mod(secs, 60) }) catch "";
+}
+
+fn errLine(c: *ui.Context, line: []const u8) void {
+    const pad = ui.div(c).wFull().pl(32).pr(6).pb(6).clip();
+    defer pad.end();
+    ui.text(c, line, .{ .size = 12, .mono = true, .color = t.red_900 });
+}
+
+/// What a done step came to, at its row's end, in a word: a command's
+/// exit code, a file's lines read, a search's results.
+fn stepStat(c: *ui.Context, x: *const Tool) void {
+    if (tools.live(x) or tools.failed(x)) return;
+    const eq = std.mem.eql;
+    if (eq(u8, x.kind, "execute")) {
+        const code = x.exit orelse return;
+        ui.text(c, c.print("exit {d}", .{code}), .{ .size = 12, .mono = true, .color = if (code == 0) t.gray_600 else t.red_900 });
+        return;
+    }
+    const n = if (eq(u8, x.kind, "read") or eq(u8, x.kind, "search")) countLines(x.output) else return;
+    if (n == 0) return;
+    const word = if (eq(u8, x.kind, "read")) (if (n == 1) "line" else "lines") else if (n == 1) "result" else "results";
+    ui.text(c, c.print("{d} {s}", .{ n, word }), .{ .size = 12, .color = t.gray_600 });
 }
 
 fn output(c: *ui.Context, body: []const u8) void {
@@ -500,6 +591,7 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
             if (group == null or deleg) if (fullDetail(c, detail)) |full| tip(c, d.interaction(), full);
         }
         if (std.mem.eql(u8, x.kind, "edit") and !bad) if (tools.editStat(c.alloc(), x)) |st| comp.stat(c, st[0], st[1]);
+        if (more == 0 and summary == null and !deleg) stepStat(c, x);
         if (more > 0 and summary == null) ui.text(c, c.print("+{d} more", .{more}), .{ .size = 12, .color = t.gray_700 });
         // Whatever opens says so with its chevron, folded until clicked.
         if (group != null) chevron(c, open, if (hot) t.gray_1000 else t.gray_700);
@@ -569,16 +661,17 @@ test "like calls fold, failures stand alone, and all of it opens on a click" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const list = entries(arena.allocator(), s, 0, th.turns.items[0].items.items);
-    // Folded, nothing shows under a step: the failure stands alone, its
-    // output a click away.
-    try testing.expectEqual(@as(usize, 4), list.len);
+    // Folded, nothing shows under a step but a failure's first line: the
+    // rest of its output a click away.
+    try testing.expectEqual(@as(usize, 5), list.len);
     try testing.expectEqual(@as(usize, 2), list[1].step.more);
     try testing.expect(list[2].step.group != null and !list[2].step.open);
+    try testing.expectEqualStrings("a", list[3].err);
     // Opened, a sentence heads the run and each call stands under it,
     // each opening on its own.
     try s.open_steps.put(testing.allocator, 1 | group_bit, {});
     const opened = entries(arena.allocator(), s, 0, th.turns.items[0].items.items);
-    try testing.expectEqual(@as(usize, 7), opened.len);
+    try testing.expectEqual(@as(usize, 8), opened.len);
     try testing.expect(opened[1].step.open);
     try testing.expectEqual(@as(?usize, null), opened[2].step.group);
     // A done command opens on a card: all of it, what it printed.

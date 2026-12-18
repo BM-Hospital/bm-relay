@@ -244,13 +244,14 @@ fn drawTurn(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, fil
         .tool => any_work = true,
     };
     if (turn.running()) working(a, c, s, index, turn) else if (any_work) worked(a, c, s, index, turn);
-    const answer = turn.answer(c.alloc());
+    const whole = turn.answer(c.alloc());
+    const answer = flow(c, turn, whole);
     if (std.mem.trim(u8, answer, " \r\n\t").len > 0) {
         const ans = ui.div(c).column().wFull().gap(14);
         defer ans.end();
         if (turn.md == null) turn.md = ui.Markdown.init(a.gpa);
         const from = c.nodes.items.len;
-        const r = ui.markdown(c, answer, .{ .state = &turn.md.?, .streaming = turn.running(), .size = 14, .images = @import("../app/pictures.zig").reader(a, c, s) });
+        const r = ui.markdown(c, answer, .{ .state = &turn.md.?, .streaming = turn.running() or answer.len < whole.len, .size = 14, .images = @import("../app/pictures.zig").reader(a, c, s) });
         if (r.link) |url| _ = myzig.shell.openUrl(url);
         viewer.clickable(a, c, from);
         if (r.copied != null) a.copiedToast("Copied");
@@ -258,6 +259,29 @@ fn drawTurn(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, fil
     }
     if (files.len > 0) timeline.filesCard(a, c, files);
     if (turn.stop) |why| ui.text(c, why, .{ .size = 13, .color = t.gray_700, .wrap = true });
+}
+
+/// As much of a streamed answer as has flowed out: each frame a little
+/// more of what is still to show, a fifth of it or two letters at the least,
+/// so an answer the agent sends in lumps reads as it is written. A turn
+/// that did not run here, or that has caught up, shows all of it.
+fn flow(c: *ui.Context, turn: *Turn, whole: []const u8) []const u8 {
+    if (!turn.timed or turn.shown >= whole.len) {
+        turn.shown = whole.len;
+        return whole;
+    }
+    // Caught up when the turn ended: the rest at once, nothing waits on it.
+    if (!turn.running() and turn.shown == 0) {
+        turn.shown = whole.len;
+        return whole;
+    }
+    const left = whole.len - turn.shown;
+    const more = @max(2, (left * 18 + 99) / 100);
+    var n = @min(whole.len, turn.shown + more);
+    while (n < whole.len and n > 0 and (whole[n] & 0xc0) == 0x80) n += 1;
+    turn.shown = n;
+    if (n < whole.len) c.frameIn(1.0 / 60.0);
+    return whole[0..n];
 }
 
 /// Under a prompt, while the pointer is on it: when it was sent, and

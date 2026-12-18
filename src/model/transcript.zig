@@ -65,6 +65,8 @@ pub const Item = union(enum) {
     tool: *Tool,
 };
 
+pub const Think = struct { at: usize, from: i64, to: i64 };
+
 /// The last `Turn.serial` given.
 var serials: u64 = 0;
 
@@ -85,6 +87,13 @@ pub const Turn = struct {
     timed: bool,
     /// The answer's Markdown, kept across frames by the view.
     md: ?ui.Markdown = null,
+    /// How much of the answer the view has shown yet, as it lets a
+    /// streamed answer flow out rather than land in lumps.
+    shown: usize = 0,
+    /// When each thought of its own (not a subagent's) came, by its index
+    /// in `items`: what "Thought for 8s" is timed from. Only a turn that ran
+    /// here has them.
+    thinks: std.ArrayList(Think) = .empty,
 
     pub fn running(t: *const Turn) bool {
         return t.ended == null;
@@ -94,11 +103,24 @@ pub const Turn = struct {
         return (t.ended orelse now) - t.started;
     }
 
-    /// Where the answer starts: after the last tool call.
+    /// Where the answer starts: after the last tool call or thought, which
+    /// are the work's.
     pub fn answerStart(t: *const Turn) usize {
         var i = t.items.items.len;
-        while (i > 0) : (i -= 1) if (t.items.items[i - 1] == .tool) return i;
+        while (i > 0) : (i -= 1) if (t.items.items[i - 1] != .text) return i;
         return 0;
+    }
+
+    /// How long the thought at `at` in `items` went on, in milliseconds:
+    /// null when it was not timed (replayed, or a subagent's).
+    pub fn thoughtFor(t: *const Turn, at: usize) ?i64 {
+        for (t.thinks.items) |k| if (k.at == at) return k.to - k.from;
+        return null;
+    }
+
+    /// Whether the thought at `at` is still coming: the turn's last item.
+    pub fn thinking(t: *const Turn, at: usize) bool {
+        return t.running() and at + 1 == t.items.items.len and t.items.items[at] == .thought;
     }
 
     pub fn work(t: *const Turn) []const Item {
@@ -207,6 +229,7 @@ pub const Thread = struct {
 
     /// Ends the last turn: `reason` is ACP's stop reason, or an error.
     pub fn finish(th: *Thread, reason: union(enum) { stop: []const u8, err: []const u8 }, now: i64) void {
+        th.thoughtEnds(now);
         const t = th.last() orelse return;
         if (t.ended == null) t.ended = now;
         t.stop = switch (reason) {
@@ -284,9 +307,16 @@ pub const Thread = struct {
                 .attempt = x.attempt,
                 .message = th.a().dupe(u8, x.message) catch "",
             } else null,
-            .text => |text| th.pushText(text, false),
-            .thought => |text| th.pushText(text, true),
+            .text => |text| {
+                th.thoughtEnds(now);
+                th.pushText(text, false);
+            },
+            .thought => |text| {
+                th.pushText(text, true);
+                th.timeThought(now);
+            },
             .tool_call => |call| {
+                th.thoughtEnds(now);
                 const t = th.last() orelse return;
                 th.addTool(&t.items, call);
             },
@@ -491,6 +521,27 @@ pub const Thread = struct {
             if (t.ended == null) t.ended = now;
         }
         return th.newTurn(prompt, live, now);
+    }
+
+    /// Times the thought just added to, the last turn's last item.
+    fn timeThought(th: *Thread, now: i64) void {
+        const t = th.last() orelse return;
+        if (!t.timed or t.items.items.len == 0) return;
+        const at = t.items.items.len - 1;
+        if (t.items.items[at] != .thought) return;
+        if (t.thinks.items.len > 0 and t.thinks.items[t.thinks.items.len - 1].at == at) {
+            t.thinks.items[t.thinks.items.len - 1].to = now;
+            return;
+        }
+        t.thinks.append(th.a(), .{ .at = at, .from = now, .to = now }) catch {};
+    }
+
+    /// Something else comes after a thought: it ended now.
+    fn thoughtEnds(th: *Thread, now: i64) void {
+        const t = th.last() orelse return;
+        if (t.thinks.items.len == 0 or t.items.items.len == 0) return;
+        const k = &t.thinks.items[t.thinks.items.len - 1];
+        if (k.at == t.items.items.len - 1) k.to = @max(k.to, now);
     }
 
     fn pushText(th: *Thread, text: []const u8, thought: bool) void {
@@ -703,4 +754,27 @@ test "a command's output comes in pieces as it runs" {
     // All of it, sent again in place of what it had.
     th.apply(.{ .tool_change = .{ .id = "b1", .term = .{ .data = "done\n", .append = false } } }, 1);
     try testing.expectEqualStrings("done\n", tool.output);
+}
+
+test "a thought is timed from its first word to what follows it, and is work" {
+    var th = Thread.init(testing.allocator);
+    defer th.deinit();
+    _ = th.begin("why", 1000);
+    th.apply(.{ .thought = "let me " }, 1000);
+    th.apply(.{ .thought = "see" }, 6000);
+    const t = th.turns.items[0];
+    try testing.expect(t.thinking(0));
+    th.apply(.{ .text = "Because." }, 9000);
+    try testing.expect(!t.thinking(0));
+    try testing.expectEqual(@as(?i64, 8000), t.thoughtFor(0));
+    // The thought is the work's; the answer is only what was said after it.
+    try testing.expectEqual(@as(usize, 1), t.work().len);
+    try testing.expectEqualStrings("Because.", t.answer(th.arena.allocator()));
+    // A turn replayed has no times.
+    th.finish(.{ .stop = "end_turn" }, 9500);
+    var old = Thread.init(testing.allocator);
+    defer old.deinit();
+    old.apply(.{ .user_text = "why" }, 0);
+    old.apply(.{ .thought = "hmm" }, 0);
+    try testing.expectEqual(@as(?i64, null), old.turns.items[0].thoughtFor(0));
 }
