@@ -26,6 +26,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     shortcuts(a, c);
     if (a.anyRunning()) c.frameIn(1);
     turns.tick(a);
+    @import("../app/orchestra.zig").tick(a);
 
     const root = ui.div(c).sizeFull().bg(t.background_200);
     defer root.end();
@@ -139,6 +140,7 @@ fn resizeHandle(a: *App, c: *ui.Context) void {
 
 fn page(a: *App, c: *ui.Context) void {
     if (a.page == .settings) return settings.draw(a, c);
+    if (a.page == .agents) return @import("bots.zig").draw(a, c);
     const s = a.active orelse return home.draw(a, c);
     if (s.isEmpty() and s.err == null) return home.draw(a, c);
     if (s.isEmpty()) {

@@ -99,6 +99,21 @@ pub const Session = struct {
     id: ?[]u8 = null,
     agent: []u8,
     saved_title: ?[]u8 = null,
+    /// The bot it was started as (`Store.bot`): its manner goes to the agent
+    /// with the session.
+    bot: ?[]u8 = null,
+    /// It may hand work to the other agents here (`orchestra`), through the
+    /// relay's tools; `token` is how the relay knows it.
+    lead: bool = false,
+    token: ?[]u8 = null,
+    /// How many hands the work went through to reach it: 0 for the user's.
+    depth: u8 = 0,
+    /// The task it works on, and the session that handed it out (by id).
+    task: ?u32 = null,
+    parent_id: ?[]u8 = null,
+    /// The folder its agent works in when not its workspace's: a task's
+    /// git worktree.
+    cwd: ?[]u8 = null,
     updated: i64 = 0,
     /// Its turns have been loaded (or it is new).
     loaded: bool = true,
@@ -131,11 +146,23 @@ pub const Session = struct {
     /// The turn whose question the user skipped.
     skipped: ?usize = null,
     grants: std.ArrayList([]u8) = .empty,
+    /// The calls the app allowed without asking (by a rule of `grants`, or
+    /// as only reading): their steps carry a shield.
+    allowed_ahead: std.StringHashMapUnmanaged(void) = .empty,
     snap: ?Snap = null,
     /// Its turns as a virtual list (`ui.measuredList`): only those in view
     /// are built, however long it is. Beside: as the dimmed one shown there.
     rows: ui.MeasuredListState = .{},
     rows_beside: ui.MeasuredListState = .{},
+
+    /// Whether it belongs to the Super Agent tab: a lead, or a task one handed out.
+    pub fn superSide(s: *const Session) bool {
+        return s.lead or s.parent_id != null or s.task != null;
+    }
+
+    pub fn side(s: *const Session) Side {
+        return if (s.superSide()) .super else .chat;
+    }
 
     pub fn create(gpa: std.mem.Allocator, key: u64, agent: []const u8) *Session {
         const s = gpa.create(Session) catch @panic("out of memory");
@@ -178,6 +205,10 @@ pub const Session = struct {
         if (s.id) |x| gpa.free(x);
         gpa.free(s.agent);
         if (s.saved_title) |x| gpa.free(x);
+        if (s.bot) |x| gpa.free(x);
+        if (s.token) |x| gpa.free(x);
+        if (s.parent_id) |x| gpa.free(x);
+        if (s.cwd) |x| gpa.free(x);
         s.thread.deinit();
         s.dropReplay();
         s.options.deinit();
@@ -194,6 +225,9 @@ pub const Session = struct {
         s.queue.deinit(gpa);
         s.clearGrants();
         s.grants.deinit(gpa);
+        var ids = s.allowed_ahead.keyIterator();
+        while (ids.next()) |k| gpa.free(k.*);
+        s.allowed_ahead.deinit(gpa);
         s.clearSnap();
         gpa.destroy(s);
     }
@@ -386,7 +420,11 @@ pub const Workspace = struct {
     }
 };
 
-pub const Page = enum { session, settings };
+/// The sidebar's tabs: the chats as they were, and lead sessions with
+/// the tasks they hand out.
+pub const Side = enum { chat, super };
+
+pub const Page = enum { session, settings, agents };
 pub const HomeTab = enum { recent, running, history, archived };
 
 /// Which popover of the composer is open.

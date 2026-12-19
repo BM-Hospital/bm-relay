@@ -50,6 +50,12 @@ pub fn listSaved(a: *App, w: *Workspace) void {
         s.saved_title = a.gpa.dupe(u8, if (rec.title.len > 0) rec.title else "Untitled session") catch null;
         s.updated = rec.updated;
         s.loaded = false;
+        if (rec.bot.len > 0) s.bot = a.gpa.dupe(u8, rec.bot) catch null;
+        if (rec.parent.len > 0) s.parent_id = a.gpa.dupe(u8, rec.parent) catch null;
+        s.lead = rec.lead;
+        if (rec.worktree.len > 0) s.cwd = a.gpa.dupe(u8, rec.worktree) catch null;
+        // A task's session opened again later: a session of its own now.
+        if (s.parent_id != null) s.depth = 1;
         w.sessions.append(a.gpa, s) catch {};
     }
     sortSessions(w);
@@ -280,7 +286,7 @@ pub fn newSession(a: *App) void {
 pub fn newSessionIn(a: *App, w: *Workspace) void {
     a.page = .session;
     a.folder = a.workspaceIndex(w);
-    for (w.sessions.items) |s| if (s.isEmpty() and std.mem.eql(u8, s.agent, a.defaultAgent())) {
+    for (w.sessions.items) |s| if (s.isEmpty() and !s.superSide() and std.mem.eql(u8, s.agent, a.defaultAgent())) {
         show(a, s);
         if (s.conn == null and !s.opening and s.err == null) agent.connect(a, s, w, .new);
         return;
@@ -292,8 +298,77 @@ pub fn newSessionIn(a: *App, w: *Workspace) void {
     a.redraw();
 }
 
+/// A new lead session in `w`, on the default agent (its empty one, if
+/// there is one): the Super Agent tab's new session.
+pub fn newLeadIn(a: *App, w: *Workspace) void {
+    a.page = .session;
+    a.folder = a.workspaceIndex(w);
+    for (w.sessions.items) |s| if (s.isEmpty() and s.lead and std.mem.eql(u8, s.agent, a.defaultAgent())) {
+        show(a, s);
+        if (s.conn == null and !s.opening and s.err == null) agent.connect(a, s, w, .new);
+        return;
+    };
+    const s = Session.create(a.gpa, a.newKey(), a.defaultAgent());
+    s.lead = true;
+    w.sessions.insert(a.gpa, 0, s) catch return s.destroy();
+    show(a, s);
+    agent.connect(a, s, w, .new);
+    a.redraw();
+}
+
+pub fn newLead(a: *App) void {
+    if (a.workspace()) |w| return newLeadIn(a, w);
+    if (a.workspaces.items.len > 0) return newLeadIn(a, a.workspaces.items[0]);
+    openFolder(a);
+}
+
+/// Shows the sidebar's tab `side`: the session open stays when it is of
+/// that tab, else the tab's newest one (or a new chat; the Agents page).
+pub fn switchSide(a: *App, side: state.Side) void {
+    if (a.side == side) return;
+    a.side = side;
+    defer a.redraw();
+    if (a.page == .agents and side == .chat) a.page = .session;
+    if (a.page != .session) return;
+    if (a.active) |s| if (s.side() == side) return;
+    const ws = a.workspace() orelse if (a.workspaces.items.len > 0) a.workspaces.items[0] else return;
+    var newest: ?*Session = null;
+    for (ws.sessions.items) |s| {
+        if (s.side() != side or s.isEmpty()) continue;
+        if (newest == null or s.updated > newest.?.updated) newest = s;
+    }
+    if (newest) |s| return select(a, s);
+    if (side == .chat) newSessionIn(a, ws) else newLeadIn(a, ws);
+}
+
+/// A new session on agent `agent_id`, as bot `bot_id` when given, in its
+/// folder (the bot's, else the open one). `lead`: it may hand work to the
+/// other agents (as it may when its bot leads).
+pub fn startWith(a: *App, agent_id: []const u8, bot_id: ?[]const u8, lead: bool) void {
+    const bot = if (bot_id) |id| a.store.bot(id) else null;
+    var w: ?*Workspace = null;
+    if (bot) |b| if (b.folder.len > 0) {
+        for (a.workspaces.items) |x| if (std.mem.eql(u8, x.path, b.folder)) {
+            w = x;
+        };
+    };
+    if (w == null) w = a.workspace() orelse if (a.workspaces.items.len > 0) a.workspaces.items[0] else null;
+    const ws = w orelse return openFolder(a);
+    a.page = .session;
+    a.folder = a.workspaceIndex(ws);
+    const s = Session.create(a.gpa, a.newKey(), agent_id);
+    if (bot_id) |id| s.bot = a.gpa.dupe(u8, id) catch null;
+    s.lead = lead or (if (bot) |b| b.lead else false);
+    ws.sessions.insert(a.gpa, 0, s) catch return s.destroy();
+    show(a, s);
+    agent.connect(a, s, ws, .new);
+    a.redraw();
+}
+
 fn show(a: *App, s: *Session) void {
     a.active = s;
+    // Its tab shows in the sidebar.
+    a.side = s.side();
     if (a.workspaceOf(s)) |w| a.folder = a.workspaceIndex(w);
     a.to_end = s.key;
 }

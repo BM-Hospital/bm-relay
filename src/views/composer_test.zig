@@ -115,3 +115,32 @@ test "a skill and the files the draft names are marked, a name nobody knows is n
     tester.frame();
     try std.testing.expectEqual(@as(usize, 0), spansOf(&tester, "/pure-white-infographik go").?.len);
 }
+
+test "a queued prompt clicked goes back into the composer, the draft after it" {
+    const gpa = std.testing.allocator;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    const s = @import("../app/state.zig").Session.create(gpa, 7, "claude");
+    defer s.destroy();
+    a.active = s;
+    defer a.active = null;
+    try s.queue.append(gpa, .{ .text = try gpa.dupe(u8, "run the tests"), .images = &.{} });
+    try s.queue.append(gpa, .{ .text = try gpa.dupe(u8, "then lint"), .images = &.{} });
+
+    var h: TH = .{ .a = a };
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&h, TH.view), .{ .width = 760, .height = 400, .theme = t.theme(), .dark = true });
+    defer tester.deinit();
+    a.composer.setText("and more");
+    tester.frame();
+    tester.frame();
+    try std.testing.expect(tester.containsText("Next"));
+    try tester.clickText("then lint");
+    tester.frame();
+    try std.testing.expectEqual(@as(usize, 1), s.queue.items.len);
+    const now = a.composer.text(gpa);
+    defer gpa.free(now);
+    try std.testing.expectEqualStrings("then lint\n\nand more", now);
+}

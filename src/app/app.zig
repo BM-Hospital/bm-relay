@@ -110,10 +110,18 @@ pub const App = struct {
     palette: palette.State = .{},
     changes: ?changes.State = null,
     settings: settings.State = .{},
+    bots: @import("../views/bots.zig").State = .{},
+    /// The MCP server lead sessions hand work out through, once one needs it.
+    relay: ?*@import("../host/relay.zig").Server = null,
+    /// The work they handed out (`orchestra`), the oldest first.
+    tasks: std.ArrayList(*@import("orchestra.zig").Task) = .empty,
+    next_task: u32 = 1,
     home_tab: state.HomeTab = .recent,
     toasts: ui.Toasts = .{},
 
     sidebar_open: bool = true,
+    /// The sidebar's tab: plain chats, or Super Agent.
+    side: state.Side = .chat,
     changes_width: f32 = 576,
     /// The subagent watched beside the session, in the changes panel's place.
     watch: ?@import("../views/agents.zig").Watch = null,
@@ -191,6 +199,12 @@ pub const App = struct {
         return null;
     }
 
+    /// The folder `s`'s agent works in: a task's worktree, or its folder.
+    pub fn cwdOf(a: *const App, s: *const Session) []const u8 {
+        if (s.cwd) |c| return c;
+        return if (a.workspaceOf(s)) |w| w.path else "";
+    }
+
     pub fn workspaceIndex(a: *const App, w: *const Workspace) ?usize {
         for (a.workspaces.items, 0..) |x, i| if (x == w) return i;
         return null;
@@ -250,6 +264,7 @@ pub const App = struct {
     }
 
     pub fn deinit(a: *App) void {
+        @import("orchestra.zig").deinit(a);
         if (a.prompt_edit) |*e| e.text.deinit();
         if (a.branch_list) |l| @import("../host/git.zig").freeList(a.gpa, l);
         if (a.branch_remote) |l| @import("../host/git.zig").freeList(a.gpa, l);
@@ -269,6 +284,7 @@ pub const App = struct {
         a.menu_text.deinit(a.gpa);
         if (a.changes) |*c| c.deinit(a.gpa);
         a.settings.deinit(a.gpa);
+        a.bots.deinit(a.gpa);
         a.palette.deinit(a.gpa);
         if (a.first_prompt) |p| a.gpa.free(p);
         a.store.deinit();

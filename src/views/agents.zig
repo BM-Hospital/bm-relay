@@ -12,6 +12,8 @@ const tools = @import("../model/tools.zig");
 const timeline = @import("timeline.zig");
 const t = @import("../design/tokens.zig");
 const comp = @import("../design/components.zig");
+const orchestra = @import("../app/orchestra.zig");
+const sessions = @import("../app/sessions.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -79,7 +81,7 @@ pub fn target(a: *App) ?struct { s: *Session, x: *Tool } {
     return .{ .s = s, .x = x };
 }
 
-const Look = struct { label: []const u8, color: ui.Color };
+pub const Look = struct { label: []const u8, color: ui.Color };
 
 fn look(s: *const Session, x: *const Tool) Look {
     if (asking(s)) |id| if (holds(x, id)) return .{ .label = "Waiting for you", .color = t.amber_700 };
@@ -114,21 +116,23 @@ pub fn all(ar: std.mem.Allocator, s: *Session) []*Tool {
 }
 
 /// Whether `x` works still, or waits on an answer.
-fn busy(s: *const Session, x: *const Tool) bool {
+fn busy(a: *App, s: *const Session, x: *const Tool) bool {
+    // A task the relay handed out works on after its call came back.
+    if (tools.relayed(x)) if (orchestra.ofCall(a, x)) |task| return !task.finished();
     if (asking(s)) |id| if (holds(x, id)) return true;
     return tools.live(x);
 }
 
 /// How many of the session's last turn's subagents there are, and how many
 /// work still: what the pill under the thread says.
-pub fn counts(s: *Session) struct { all: usize, busy: usize, waiting: bool } {
+pub fn counts(a: *App, s: *Session) struct { all: usize, busy: usize, waiting: bool } {
     var n: usize = 0;
     var b: usize = 0;
     var waiting = false;
     const turn = s.thread.last() orelse return .{ .all = 0, .busy = 0, .waiting = false };
     for (turn.items.items) |it| if (it == .tool and isAgent(it.tool)) {
         n += 1;
-        if (busy(s, it.tool)) b += 1;
+        if (busy(a, s, it.tool)) b += 1;
         if (asking(s)) |id| if (holds(it.tool, id)) {
             waiting = true;
         };
@@ -139,7 +143,7 @@ pub fn counts(s: *Session) struct { all: usize, busy: usize, waiting: bool } {
 /// Under the thread while its last turn handed work to subagents: how many
 /// work, or that they are done; pressed, the list of them beside.
 pub fn pill(a: *App, c: *ui.Context, s: *Session) void {
-    const n = counts(s);
+    const n = counts(a, s);
     if (n.all == 0) return;
     const on = if (a.watch) |w| w.session == s.key else false;
     const tone = if (n.waiting) t.amber_700 else if (n.busy > 0) t.blue_900 else t.gray_900;
@@ -186,7 +190,7 @@ fn list(a: *App, c: *ui.Context, s: *Session) void {
     defer c.end();
     var done: usize = 0;
     for (xs) |x| {
-        if (busy(s, x)) item(a, c, s, x) else done += 1;
+        if (busy(a, s, x)) item(a, c, s, x) else done += 1;
     }
     if (done == 0) return;
     {
@@ -201,7 +205,7 @@ fn list(a: *App, c: *ui.Context, s: *Session) void {
         }
     }
     if (a.agents_folded) return;
-    for (xs) |x| if (!busy(s, x)) item(a, c, s, x);
+    for (xs) |x| if (!busy(a, s, x)) item(a, c, s, x);
 }
 
 /// One subagent in the list: how it does, its name and task, its steps.
@@ -240,6 +244,7 @@ fn watched(a: *App, c: *ui.Context) void {
     const w = target(a) orelse return close(a);
     const s = w.s;
     const x = w.x;
+    if (tools.relayed(x)) if (orchestra.ofCall(a, x)) |task| return relayWatched(a, c, s, task);
     const d = tools.delegated(x) orelse [2][]const u8{ x.title, "" };
     const lk = look(s, x);
     {
@@ -290,4 +295,129 @@ fn status(c: *ui.Context, lk: Look, live: bool) void {
     defer chip.end();
     if (live) comp.spinnerIn(c, 10, lk.color) else comp.dot(c, lk.color);
     ui.text(c, lk.label, .{ .size = 11, .weight = .medium, .color = lk.color });
+}
+
+/// A task the relay handed to another agent here: how it does, the task,
+/// its session's last turn as it works, its report; and its session, to
+/// open.
+fn relayWatched(a: *App, c: *ui.Context, s: *Session, task: *orchestra.Task) void {
+    const child = a.byKey(task.child);
+    const lk = taskLook(task, child);
+    {
+        const row = ui.div(c).row().wFull().h(44).pl(8).pr(10).gap(8).itemsCenter();
+        defer row.end();
+        if (comp.iconButton(c, "chevron-left", 14, "All subagents")) return back(a, s);
+        comp.icon(c, "users", .{ .size = 14, .color = t.pink_900 });
+        {
+            const n = ui.div(c).row().grow().w(0).gap(10).itemsCenter().clip();
+            defer n.end();
+            ui.text(c, a.agentName(task.agent), .{ .size = 13, .weight = .semibold });
+            status(c, lk, task.status == .running);
+        }
+        if (child) |ch| if (comp.textButton(c, "Open")) return sessions.select(a, ch);
+        if (comp.iconButton(c, "x", 14, "Close")) return close(a);
+    }
+    {
+        const box = ui.div(c).column().wFull().px(16).pb(10).gap(4);
+        defer box.end();
+        ui.text(c, "Task", .{ .size = 11, .weight = .medium, .color = t.gray_700 });
+        const b = ui.div(c).wFull().maxH(96).clip();
+        c.node(b.index).style.selectable = true;
+        ui.text(c, task.prompt, .{ .size = 12, .color = t.gray_900, .wrap = true, .leading = 1.4 });
+        b.end();
+    }
+    comp.hairline(c);
+    _ = c.open(.{ .direction = .column, .width = .fill, .grow = 1, .height = .{ .px = 0 }, .scroll = true, .follow_end = true, .padding = .{ .left = 12, .right = 16, .top = 10, .bottom = 16 } }, null);
+    defer c.end();
+    const ch = child orelse {
+        ui.text(c, if (task.status == .queued) "Waiting for a free slot: at most 3 tasks run at once." else "Its session is gone.", .{ .size = 13, .color = t.gray_700, .wrap = true });
+        return;
+    };
+    // Its log, built only while it is watched here.
+    const n = ch.thread.turns.items.len;
+    if (n == 0 and task.finished()) {
+        report(c, task, task.report);
+        return branchBox(a, c, task);
+    }
+    if (n == 0) {
+        const e = ui.div(c).row().wFull().h(30).gap(10).itemsCenter().pl(4);
+        defer e.end();
+        comp.spinner(c, 13);
+        ui.text(c, "Starting…", .{ .size = 13, .color = t.gray_700 });
+        return;
+    }
+    const turn = ch.thread.turns.items[n - 1];
+    timeline.draw(a, c, ch, n - 1, timeline.entries(c.alloc(), ch, n - 1, turn.work()), if (ch.permission) |p| p.tool.id else null);
+    if (ch.permission != null) {
+        ui.div(c).wFull().h(8).end();
+        const r = ui.div(c).row().wFull().px(12).py(10).gap(8).itemsCenter().rounded(8).bg(t.amber_700.alpha(0.12));
+        comp.dot(c, t.amber_700);
+        ui.text(c, "It waits for you to allow a step", .{ .size = 12, .weight = .medium, .color = t.amber_900 });
+        ui.spacer(c);
+        if (comp.textButton(c, "Open")) {
+            r.end();
+            return sessions.select(a, ch);
+        }
+        r.end();
+    }
+    if (task.finished()) report(c, task, if (task.report.len > 0) task.report else turn.answer(c.alloc()));
+    branchBox(a, c, task);
+}
+
+fn report(c: *ui.Context, task: *const orchestra.Task, raw: []const u8) void {
+    const text = std.mem.trim(u8, raw, " \r\n\t");
+    if (text.len == 0) return;
+    ui.div(c).wFull().h(12).end();
+    const r = ui.div(c).column().wFull().px(14).py(12).gap(6).rounded(10).bg(t.background_200).border(t.alpha_200);
+    defer r.end();
+    ui.text(c, if (task.status == .failed) "Why it failed" else "Report", .{ .size = 11, .weight = .medium, .color = t.gray_700 });
+    _ = ui.markdown(c, text, .{ .size = 13 });
+}
+
+/// A task's branch: what changed there, and Merge or Discard while it is
+/// its own.
+fn branchBox(a: *App, c: *ui.Context, task: *orchestra.Task) void {
+    const br = task.branch orelse return;
+    if (!task.finished() and task.phase != .merging) return;
+    ui.div(c).wFull().h(12).end();
+    const r = ui.div(c).column().wFull().px(14).py(12).gap(8).rounded(10).bg(t.background_200).border(t.alpha_200);
+    defer r.end();
+    {
+        const h = ui.div(c).row().wFull().gap(8).itemsCenter();
+        defer h.end();
+        comp.icon(c, "branch", .{ .size = 12, .color = t.gray_700 });
+        {
+            const n = ui.div(c).grow().w(0).clip();
+            defer n.end();
+            ui.text(c, br, .{ .size = 12, .mono = true, .color = t.gray_900 });
+        }
+        switch (task.landed) {
+            .merged => ui.text(c, "Merged", .{ .size = 12, .weight = .medium, .color = t.green_900 }),
+            .discarded => ui.text(c, "Thrown away", .{ .size = 12, .color = t.gray_700 }),
+            .none => if (task.phase == .merging) {
+                comp.spinnerIn(c, 12, t.gray_700);
+            } else {
+                if (task.stat.len > 0 and comp.outlineButton(c, "Merge", null)) _ = orchestra.finish(a, task, false);
+                if (comp.textButton(c, "Discard")) _ = orchestra.finish(a, task, true);
+            },
+        }
+    }
+    if (task.stat.len > 0) {
+        const b = ui.div(c).wFull().maxH(180).clip();
+        c.node(b.index).style.selectable = true;
+        ui.text(c, task.stat, .{ .size = 12, .mono = true, .color = t.gray_900, .wrap = true, .leading = 1.4 });
+        b.end();
+    } else ui.text(c, "It changed no files.", .{ .size = 12, .color = t.gray_700 });
+    if (task.merge_err.len > 0) ui.text(c, c.print("Not merged: {s}", .{task.merge_err}), .{ .size = 12, .color = t.red_900, .wrap = true });
+}
+
+pub fn taskLook(task: *const orchestra.Task, child: ?*const Session) Look {
+    if (child) |ch| if (ch.permission != null and task.status == .running) return .{ .label = "Waiting for you", .color = t.amber_700 };
+    return switch (task.status) {
+        .queued => .{ .label = "Queued", .color = t.gray_700 },
+        .running => .{ .label = "Working", .color = t.green_900 },
+        .done => .{ .label = "Done", .color = t.gray_700 },
+        .failed => .{ .label = "Failed", .color = t.red_900 },
+        .stopped => .{ .label = "Stopped", .color = t.gray_700 },
+    };
 }

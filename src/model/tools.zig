@@ -29,7 +29,28 @@ pub fn delegated(t: *const Tool) ?[2][]const u8 {
         return .{ field(t, "agent") orelse "subagent", field(t, "message") orelse "" };
     // Claude Code's Task tool.
     if (field(t, "subagent_type")) |agent| return .{ agent, field(t, "description") orelse field(t, "prompt") orelse "" };
+    // The app's own relay: a task handed to another agent here.
+    if (relayed(t)) return .{ field(t, "agent") orelse "agent", field(t, "title") orelse field(t, "task") orelse "" };
     return null;
+}
+
+/// The relay's other tools, in words rather than their MCP names.
+fn relayTool(t: *const Tool) ?[2][]const u8 {
+    const n = if (t.name.len > 0) t.name else t.title;
+    if (std.mem.indexOf(u8, n, "relay") == null) return null;
+    if (std.mem.endsWith(u8, n, "wait") or std.mem.indexOf(u8, n, "wait ") != null) return .{ "Waited", "for the tasks it handed out" };
+    if (std.mem.indexOf(u8, n, "list_agents") != null) return .{ "Looked", "at the agents here" };
+    if (std.mem.indexOf(u8, n, "stop_task") != null) return .{ "Stopped", field(t, "task_id") orelse "a task" };
+    if (std.mem.indexOf(u8, n, "message") != null) return .{ "Messaged", field(t, "task_id") orelse "a task" };
+    return null;
+}
+
+/// Whether `t` is the relay's `delegate`: a task for another agent here,
+/// named as each agent names an MCP tool ("mcp__relay__delegate",
+/// "relay.delegate", "delegate (relay MCP Server)").
+pub fn relayed(t: *const Tool) bool {
+    if (field(t, "agent") == null or field(t, "task") == null) return false;
+    return std.mem.indexOf(u8, t.name, "delegate") != null or std.mem.indexOf(u8, t.title, "delegate") != null;
 }
 
 /// What a subagent reported back, when there is a report.
@@ -44,6 +65,7 @@ pub fn report(a: std.mem.Allocator, t: *const Tool) ?[]const u8 {
 pub fn summarize(t: *const Tool) [2][]const u8 {
     if (isQuestion(t)) return .{ "Asked", questionText(t) orelse "a question" };
     if (delegated(t)) |d| return .{ d[0], firstLine(d[1]) };
+    if (relayTool(t)) |r| return r;
     if (eq(u8, t.name, "subagent")) return .{ "Subagents", t.title };
     const keys = [_][]const u8{ "command", "cmd", "path", "file_path", "filePath", "notebook_path", "pattern", "query", "url" };
     var detail: []const u8 = t.title;
@@ -62,7 +84,7 @@ pub fn summarize(t: *const Tool) [2][]const u8 {
 }
 
 fn present(verb: []const u8) []const u8 {
-    const pairs = [_][2][]const u8{ .{ "Ran", "Running" }, .{ "Edited", "Editing" }, .{ "Read", "Reading" }, .{ "Searched", "Searching" }, .{ "Fetched", "Fetching" }, .{ "Deleted", "Deleting" }, .{ "Moved", "Moving" }, .{ "Thought", "Thinking" } };
+    const pairs = [_][2][]const u8{ .{ "Ran", "Running" }, .{ "Edited", "Editing" }, .{ "Read", "Reading" }, .{ "Searched", "Searching" }, .{ "Fetched", "Fetching" }, .{ "Deleted", "Deleting" }, .{ "Moved", "Moving" }, .{ "Thought", "Thinking" }, .{ "Waited", "Waiting" }, .{ "Looked", "Looking" } };
     for (pairs) |p| if (eq(u8, verb, p[0])) return p[1];
     return verb;
 }
@@ -90,6 +112,13 @@ pub fn awaiting(t: *const Tool) [2][]const u8 {
 pub fn looks(t: *const Tool) bool {
     if (delegated(t) != null or isQuestion(t)) return false;
     return eq(u8, t.kind, "read") or eq(u8, t.kind, "search") or eq(u8, t.kind, "fetch");
+}
+
+/// Whether `t` only reads: a file, a search, a thought. A fetch reaches
+/// out, so it is asked about.
+pub fn onlyReads(t: *const Tool) bool {
+    if (delegated(t) != null or isQuestion(t)) return false;
+    return eq(u8, t.kind, "read") or eq(u8, t.kind, "search") or eq(u8, t.kind, "think");
 }
 
 /// What `calls` did, in a sentence, as Claude Code's own log folds them:
@@ -172,10 +201,10 @@ pub fn editStat(a: std.mem.Allocator, t: *const Tool) ?[2]usize {
 pub fn editPreview(a: std.mem.Allocator, io: std.Io, t: *const Tool, cwd: []const u8) ?[]git.DiffLine {
     const content = field(t, "content") orelse if (t.diff) |d| (if (d.old == null) d.new else null) else null;
     if (content) |new| if (editedPath(t)) |p| {
-        var dir = std.Io.Dir.cwd().openDir(io, cwd, .{}) catch return git.lineDiff(a, "", new, 3);
+        var dir = std.Io.Dir.cwd().openDir(io, cwd, .{}) catch return git.lineDiff(a, "", new, null);
         defer dir.close(io);
         const old = dir.readFileAlloc(io, p, a, .limited(4 << 20)) catch "";
-        return git.lineDiff(a, old, new, 3);
+        return git.lineDiff(a, old, new, null);
     };
     const x = editTexts(t) orelse return null;
     return git.lineDiff(a, x[0], x[1], null);

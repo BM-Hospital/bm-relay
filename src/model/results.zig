@@ -100,11 +100,12 @@ fn one(a: std.mem.Allocator, line: []const u8) ?Result {
     return .{ .shown = s };
 }
 
-/// The lines an edit changed, three of context about each change.
+/// The lines of an edit, those it left as they were included (the view
+/// folds long runs of them).
 pub fn editLines(a: std.mem.Allocator, t: *const Tool) ?[]git.DiffLine {
-    if (tools.editTexts(t)) |x| return git.lineDiff(a, x[0], x[1], 3);
-    if (t.diff) |d| return git.lineDiff(a, "", d.new, 3);
-    if (tools.field(t, "content")) |new| return git.lineDiff(a, "", new, 3);
+    if (tools.editTexts(t)) |x| return git.lineDiff(a, x[0], x[1], null);
+    if (t.diff) |d| return git.lineDiff(a, d.old orelse "", d.new, null);
+    if (tools.field(t, "content")) |new| return git.lineDiff(a, "", new, null);
     return null;
 }
 

@@ -87,8 +87,9 @@ pub fn sidebar(a: *App, c: *ui.Context) void {
         toggleSidebar(a, c);
     }
     rule(c);
-    const col = ui.div(c).column().wFull().grow().h(0).px(8).pt(6).pb(8);
+    const col = ui.div(c).column().wFull().grow().h(0).px(8).pt(8).pb(8);
     defer col.end();
+    sideTabs(a, c);
     nav(a, c);
     {
         const list = ui.div(c).column().wFull().grow().h(0).pr(6).scrollY();
@@ -114,10 +115,33 @@ fn navRow(c: *ui.Context, name: []const u8, label: []const u8, keys: []const u8,
     return k.press(r);
 }
 
+/// Chat, as it always was, and Super Agent: lead sessions handing tasks to
+/// the other agents, and the agents and bots themselves.
+fn sideTabs(a: *App, c: *ui.Context) void {
+    const bar = ui.div(c).row().wFull().h(32).p(3).gap(3).rounded(8).bg(t.alpha_100).border(t.line);
+    defer bar.end();
+    inline for (.{ .{ state.Side.chat, "Chat", "message" }, .{ state.Side.super, "Super Agent", "users" } }) |x| {
+        const on = a.side == x[0];
+        const seg = ui.div(c).row().grow().w(0).hFull().gap(6).center().rounded(6).control();
+        if (on) _ = seg.bg(t.background_100).border(t.alpha_300) else _ = seg.hover(t.alpha_200);
+        k.icon(c, x[2], .{ .size = 13, .color = if (on) (if (x[0] == .super) t.pink_900 else t.gray_1000) else t.gray_700 });
+        ui.text(c, x[1], .{ .size = 12, .weight = if (on) .semibold else .medium, .color = if (on) t.gray_1000 else t.gray_700 });
+        seg.end();
+        if (seg.hovered()) c.cursor = .hand;
+        if (k.press(seg)) sessions.switchSide(a, x[0]);
+    }
+}
+
 fn nav(a: *App, c: *ui.Context) void {
-    const col = ui.div(c).column().wFull().gap(1).pt(4);
+    const col = ui.div(c).column().wFull().gap(1).pt(6);
     defer col.end();
     const home = a.page == .session and a.workspace() != null and (if (a.active) |s| s.isEmpty() else true);
+    if (a.side == .super) {
+        if (navRow(c, "compose", "New lead session", "", home, t.pink_900)) sessions.newLead(a);
+        if (navRow(c, "search", "Search", ui.keys.label("⌘K"), a.palette.open, t.blue_900)) palette.toggle(a);
+        if (navRow(c, "bot", "Agents & bots", "", a.page == .agents, t.pink_900)) @import("bots.zig").open(a);
+        return;
+    }
     if (navRow(c, "compose", "New session", ui.keys.label("⌘N"), home, t.green_900)) sessions.newSession(a);
     if (navRow(c, "search", "Search", ui.keys.label("⌘K"), a.palette.open, t.blue_900)) palette.toggle(a);
     if (navRow(c, "folder", "Open folder", ui.keys.label("⌘O"), false, t.amber_900)) sessions.openFolder(a);
@@ -142,10 +166,15 @@ fn addFolderRow(a: *App, c: *ui.Context) void {
     if (k.press(r)) sessions.openFolder(a);
 }
 
-fn listedCount(w: *const Workspace) usize {
+/// Whether the sidebar lists `s`: sent something, and of the tab shown.
+fn listed(a: *const App, s: *const Session) bool {
+    return !s.isEmpty() and s.side() == a.side;
+}
+
+fn listedCount(a: *const App, w: *const Workspace) usize {
     var n: usize = 0;
     for (w.sessions.items) |s| {
-        if (!s.isEmpty()) n += 1;
+        if (listed(a, s)) n += 1;
     }
     return n;
 }
@@ -162,7 +191,7 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
         defer line.end();
         k.hairline(c);
     }
-    const total = listedCount(w);
+    const total = listedCount(a, w);
     const current = a.folder == wi;
     {
         const head = ui.div(c).row().wFull().h(30).pl(6).pr(4).gap(8).itemsCenter().rounded(6).control();
@@ -182,8 +211,8 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
                 k.icon(c, "plus", .{ .size = 14, .color = t.gray_900 });
             }
             plus.end();
-            if (hi.hovered) ui.tooltip(c, plus.interaction(), "New session in this folder");
-            if (hi.hovered and k.press(plus)) sessions.newSessionIn(a, w) else if (hi.clicked) w.collapsed = !w.collapsed;
+            if (hi.hovered) ui.tooltip(c, plus.interaction(), if (a.side == .super) "New lead session in this folder" else "New session in this folder");
+            if (hi.hovered and k.press(plus)) newIn(a, w) else if (hi.clicked) w.collapsed = !w.collapsed;
         }
         k.icon(c, if (w.collapsed) "chevron-right" else "chevron-down", .{ .size = 12, .color = if (hi.hovered or w.collapsed) t.gray_700 else t.gray_700.alpha(0) });
         head.end();
@@ -193,7 +222,7 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
     if (total == 0) {
         const none = ui.div(c).wFull().pl(38).py(4);
         defer none.end();
-        ui.text(c, "No sessions yet", .{ .size = 12, .color = t.gray_700 });
+        ui.text(c, if (a.side == .super) "No lead sessions yet" else "No sessions yet", .{ .size = 12, .color = t.gray_700 });
         return;
     }
     const shown = if (w.show_all) total else @min(total, recent);
@@ -205,7 +234,7 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
     defer list.end();
     var n: usize = 0;
     for (w.sessions.items) |s| {
-        if (s.isEmpty()) continue;
+        if (!listed(a, s)) continue;
         if (n == shown) break;
         n += 1;
         sessionRow(a, c, s);
@@ -217,6 +246,11 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
         r.end();
         if (k.press(r)) w.show_all = !w.show_all;
     }
+}
+
+/// A new session in `w`, of the tab shown.
+fn newIn(a: *App, w: *Workspace) void {
+    if (a.side == .super) sessions.newLeadIn(a, w) else sessions.newSessionIn(a, w);
 }
 
 /// Colours a folder's mark can take, one picked by its name: folders side
@@ -266,7 +300,7 @@ const reveal_label = switch (@import("builtin").os.tag) {
 fn folderMenu(a: *App, c: *ui.Context, w: *Workspace, wi: usize, target: ui.Interaction) void {
     const m = ui.contextMenu(c, &a.menus.folders, target) orelse return;
     defer m.end();
-    if (m.item("New session", .{ .icon = "plus", .shortcut = ui.keys.label("⌘N") })) sessions.newSessionIn(a, w);
+    if (m.item(if (a.side == .super) "New lead session" else "New session", .{ .icon = "plus" })) newIn(a, w);
     if (m.item(reveal_label, .{ .icon = "folder" })) _ = myzig.shell.openPath(w.path);
     if (m.item("Copy path", .{ .icon = "doc.on.doc" })) myzig.clipboard.writeText(w.path);
     m.separator();
@@ -285,6 +319,11 @@ fn sessionRow(a: *App, c: *ui.Context, s: *Session) void {
     if (selected or menu_open) _ = r.bg(t.alpha_300);
     _ = r.hover(t.alpha_200);
     if (it.hovered) c.cursor = .hand;
+    // A task another agent handed out, under its lead; a lead, marked.
+    if (s.parent_id != null or s.task != null) {
+        _ = r.pl(16);
+        k.icon(c, "corner-down-right", .{ .size = 12, .color = t.gray_600 });
+    } else if (s.lead) k.icon(c, "users", .{ .size = 12, .color = t.pink_900 });
     // The open session: its row filled, its name brighter and bolder.
     clipped(c, a.label(s), .{ .size = 13, .weight = if (selected) .medium else .regular, .color = if (selected) t.gray_1000 else t.gray_900 });
     {
@@ -504,6 +543,7 @@ fn newHeader(a: *App, c: *ui.Context, w: *Workspace, label: []const u8) void {
 
 pub fn header(a: *App, c: *ui.Context) void {
     if (a.page == .settings) return plainHeader(c, "Settings");
+    if (a.page == .agents) return plainHeader(c, "Agents");
     const w = a.workspace() orelse return plainHeader(c, "Welcome");
     const s = a.active orelse return plainHeader(c, w.name);
     if (s.isEmpty()) return newHeader(a, c, w, c.print("{s} · New session on {s}", .{ w.name, a.agentName(s.agent) }));

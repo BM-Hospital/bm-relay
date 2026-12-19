@@ -16,7 +16,7 @@ const App = app_mod.App;
 const Session = state.Session;
 
 pub fn permission(a: *App, c: *ui.Context, s: *Session, p: *state.Pending) void {
-    const cwd = if (a.workspaceOf(s)) |w| w.path else "";
+    const cwd = a.cwdOf(s);
     const detail = tools.relative(cwd, tools.summarize(&p.tool)[1]);
     const command = std.mem.eql(u8, p.tool.kind, "execute");
     const card = comp.card(c).wFull();
@@ -34,7 +34,7 @@ pub fn permission(a: *App, c: *ui.Context, s: *Session, p: *state.Pending) void 
         }
     }
     if (p.preview) |lines| diffPreview(c, detail, lines) else plainPreview(c, detail, command);
-    buttons(a, c, s, p, detail, command);
+    buttons(a, c, s, p, command);
 }
 
 fn diffPreview(c: *ui.Context, detail: []const u8, lines: []const git.DiffLine) void {
@@ -51,8 +51,10 @@ fn diffPreview(c: *ui.Context, detail: []const u8, lines: []const git.DiffLine) 
         }
         comp.stat(c, n[0], n[1]);
     }
-    diff.block(c, lines, 40);
-    if (lines.len > 40) diff.moreLines(c, lines.len - 40);
+    // Long unchanged runs fold; the card is for what changes.
+    const shown = diff.fold(c.alloc(), lines);
+    _ = diff.block(c, shown, 40);
+    if (shown.len > 40) diff.moreLines(c, shown.len - 40);
 }
 
 fn plainPreview(c: *ui.Context, detail: []const u8, command: bool) void {
@@ -64,15 +66,16 @@ fn plainPreview(c: *ui.Context, detail: []const u8, command: bool) void {
     ui.text(c, if (detail.len > 0) detail else "(no details)", .{ .size = 13, .mono = true, .wrap = true });
 }
 
-fn buttons(a: *App, c: *ui.Context, s: *Session, p: *state.Pending, detail: []const u8, command: bool) void {
+fn buttons(a: *App, c: *ui.Context, s: *Session, p: *state.Pending, command: bool) void {
     const bar = ui.div(c).row().wFull().gap(8).itemsCenter();
     defer bar.end();
     var answer: ?[]const u8 = null;
-    if (p.optionOf("allow_always") != null) {
-        var words = std.mem.tokenizeAny(u8, detail, " \t\n");
-        const w1 = words.next() orelse "";
-        const w2 = words.next() orelse "";
-        const label = if (command) c.print("Always allow {s}{s}{s}", .{ w1, if (w2.len > 0) " " else "", w2 }) else "Always allow in this session";
+    // Always allow, though the agent offers only once: the app then allows
+    // the like of it itself, for this session.
+    if (p.optionOf("allow_always") != null or p.optionOf("allow_once") != null) {
+        var buf: [256]u8 = undefined;
+        const rule = tools.grant(&buf, &p.tool);
+        const label = c.print("Always allow: {s}", .{alwaysWhat(rule)});
         if (comp.textButton(c, label)) answer = "allow_always";
     }
     ui.spacer(c);
@@ -88,6 +91,14 @@ fn buttons(a: *App, c: *ui.Context, s: *Session, p: *state.Pending, detail: []co
         }
     }
     if (answer) |k| agent.answerPermission(a, s, k);
+}
+
+/// A rule as the button says it: "Run zig build", "edits", "the web".
+fn alwaysWhat(rule: []const u8) []const u8 {
+    if (std.mem.eql(u8, rule, "Edit files")) return "edits";
+    if (std.mem.eql(u8, rule, "Delete files")) return "deletes";
+    if (std.mem.eql(u8, rule, "Fetch from the web")) return "web fetches";
+    return rule;
 }
 
 pub fn question(a: *App, c: *ui.Context, s: *Session, turn: usize, q: tools.Question) void {

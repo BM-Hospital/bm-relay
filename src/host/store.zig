@@ -37,6 +37,40 @@ pub const Saved = struct {
     model: []const u8 = "",
     /// Answers pinned in it, by turn, the first first.
     pins: []const Pin = &.{},
+    /// The bot it was started as; whether it leads other agents; the
+    /// session that handed it its task.
+    bot: []const u8 = "",
+    lead: bool = false,
+    parent: []const u8 = "",
+    /// The git worktree a task worked in, when it had one of its own.
+    worktree: []const u8 = "",
+};
+
+/// A task a lead handed out (`app/orchestra.zig`), kept across runs.
+pub const Task = struct {
+    id: u32,
+    /// The lead's session and the task's own, by their agents' ids.
+    parent: []const u8 = "",
+    child: []const u8 = "",
+    agent: []const u8,
+    bot: []const u8 = "",
+    title: []const u8 = "",
+    prompt: []const u8 = "",
+    depth: u8 = 1,
+    /// "queued", "running", "done", "failed" or "stopped".
+    status: []const u8 = "done",
+    report: []const u8 = "",
+    started: i64 = 0,
+    ended: i64 = 0,
+    after: []const u32 = &.{},
+    /// Its worktree and branch, the commit they started from, what changed
+    /// there, and whether it was merged or thrown away ("merged",
+    /// "discarded").
+    worktree: []const u8 = "",
+    branch: []const u8 = "",
+    base: []const u8 = "",
+    stat: []const u8 = "",
+    landed: []const u8 = "",
 };
 
 pub const Mcp = struct {
@@ -49,6 +83,19 @@ pub const Mcp = struct {
     env: []const KV = &.{},
     headers: []const KV = &.{},
     off: bool = false,
+};
+
+/// A bot: one of the agents with a name, a manner of its own (what it is
+/// told before anything else) and, if it was given one, its folder.
+pub const Bot = struct {
+    id: []const u8,
+    name: []const u8,
+    agent: []const u8,
+    persona: []const u8 = "",
+    /// Where its sessions run; the open folder when empty.
+    folder: []const u8 = "",
+    /// It leads: it may hand work to the other agents here.
+    lead: bool = false,
 };
 
 /// The models an agent offered, kept so the menu can list them before a
@@ -64,6 +111,7 @@ pub const Data = struct {
     sessions: []const Saved = &.{},
     defaults: []const KV = &.{},
     agents: []const Agent = &.{},
+    bots: []const Bot = &.{},
     mcp: []const Mcp = &.{},
     models: []const Models = &.{},
     /// Each agent's options as its last new session offered them (the JSON
@@ -72,6 +120,15 @@ pub const Data = struct {
     agent_options: []const KV = &.{},
     instructions: []const u8 = "",
     mute: bool = false,
+    /// Calls that only read (files, searches, thinking) go ahead without
+    /// asking.
+    read_freely: bool = true,
+    /// A task in a worktree of its own runs without asking.
+    task_auto_allow: bool = false,
+    /// How long a task may work before it is stopped (minutes).
+    task_minutes: u32 = 30,
+    /// The tasks leads handed out, the last ones.
+    tasks: []const Task = &.{},
     /// The agent new sessions use.
     agent: []const u8 = "claude",
     /// The default agents this file has been offered: one added to the
@@ -240,6 +297,10 @@ pub const Store = struct {
             if (with.updated != 0) x.updated = with.updated;
             if (with.model.len > 0) x.model = s.dupe(with.model);
             if (with.name.len > 0) x.name = s.dupe(with.name);
+            if (with.bot.len > 0) x.bot = s.dupe(with.bot);
+            if (with.parent.len > 0) x.parent = s.dupe(with.parent);
+            if (with.worktree.len > 0) x.worktree = s.dupe(with.worktree);
+            if (with.lead) x.lead = true;
             s.data.sessions = list.items;
             return;
         };
@@ -250,6 +311,9 @@ pub const Store = struct {
         n.title = s.dupe(with.title);
         n.model = s.dupe(with.model);
         n.name = s.dupe(with.name);
+        n.bot = s.dupe(with.bot);
+        n.parent = s.dupe(with.parent);
+        n.worktree = s.dupe(with.worktree);
         list.append(s.a(), n) catch return;
         s.data.sessions = list.items;
     }
@@ -279,6 +343,17 @@ pub const Store = struct {
         const out = s.a().alloc(Agent, list.len) catch return;
         for (list, out) |x, *o| o.* = .{ .id = s.dupe(x.id), .name = s.dupe(x.name), .command = s.dupeList(x.command), .off = x.off };
         s.data.agents = out;
+    }
+
+    pub fn setBots(s: *Store, list: []const Bot) void {
+        const out = s.a().alloc(Bot, list.len) catch return;
+        for (list, out) |x, *o| o.* = .{ .id = s.dupe(x.id), .name = s.dupe(x.name), .agent = s.dupe(x.agent), .persona = s.dupe(x.persona), .folder = s.dupe(x.folder), .lead = x.lead };
+        s.data.bots = out;
+    }
+
+    pub fn bot(s: *const Store, id: []const u8) ?Bot {
+        for (s.data.bots) |b| if (std.mem.eql(u8, b.id, id)) return b;
+        return null;
     }
 
     pub fn dupeList(s: *Store, list: []const []const u8) []const []const u8 {

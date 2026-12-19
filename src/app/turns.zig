@@ -9,6 +9,7 @@ const json = @import("../acp/json.zig");
 const git = @import("../host/git.zig");
 const jobs = @import("../host/jobs.zig");
 const sessions = @import("sessions.zig");
+const agent = @import("agent.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -274,6 +275,17 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
     defer arena.deinit();
     const ar = arena.allocator();
     var blocks = std.json.Array.init(ar);
+    // An agent that takes no instructions with its session is told them
+    // ahead of its first prompt; the thread shows only what was typed.
+    if (s.thread.turns.items.len == 0 and !agent.takesInstructions(a, s)) {
+        const told = agent.instructionsFor(a, ar, s);
+        if (told.len > 0) {
+            var o: std.json.ObjectMap = .empty;
+            o.put(ar, "type", .{ .string = "text" }) catch {};
+            o.put(ar, "text", .{ .string = std.fmt.allocPrint(ar, "<instructions>\n{s}\n</instructions>\n\n", .{told}) catch told }) catch {};
+            blocks.append(.{ .object = o }) catch {};
+        }
+    }
     if (prompt.len > 0) {
         var o: std.json.ObjectMap = .empty;
         o.put(ar, "type", .{ .string = "text" }) catch {};
@@ -309,6 +321,8 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
     snapshot(a, s, false);
     if (s.tally == null) s.tally = .{ .before = git.cloneChanges(a.gpa, ws.status), .from = s.thread.turns.items.len - 1 };
     if (s.option("model")) |m| a.store.putSession(.{ .id = id, .agent = s.agent, .cwd = ws.path, .model = m.current, .updated = a.now() }) else a.store.putSession(.{ .id = id, .agent = s.agent, .cwd = ws.path, .updated = a.now() });
+    // What it was started as, kept for when it opens again.
+    if (s.thread.turns.items.len == 1) a.store.putSession(.{ .id = id, .agent = "", .cwd = "", .bot = s.bot orelse "", .lead = s.lead, .parent = s.parent_id orelse "", .worktree = s.cwd orelse "" });
     if (s.thread.turns.items.len == 1) a.store.putSession(.{ .id = id, .agent = "", .cwd = "", .title = firstLine(text) });
     a.store.save();
     a.settings.clearSkipped(a.gpa);
@@ -346,6 +360,11 @@ fn prompted(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
     }
     a.notify(a.label(s), if (reply == .err) "Stopped with an error" else "Done");
     s.clearPermission();
+    defer @import("orchestra.zig").turnEnded(a, s, switch (reply) {
+        .err => |e| .{ .failed = e },
+        .gone => .{ .failed = "Its agent stopped." },
+        .ok => |v| if (std.mem.eql(u8, json.strOr(v, "stopReason", "end_turn"), "cancelled")) .stopped else .done,
+    });
     if (a.workspaceOf(s)) |ws| sessions.refreshStatus(a, ws);
     snapshot(a, s, true);
     if (finished or s.send_after_stop) {
@@ -389,6 +408,7 @@ pub fn forceStop(a: *App, s: *Session) void {
     s.clearPermission();
     s.thread.stopCalls();
     s.thread.finish(.{ .stop = "cancelled" }, a.now());
+    @import("orchestra.zig").turnEnded(a, s, .stopped);
     if (s.conn != null and s.caps.load and s.id != null) {
         if (s.conn) |c| c.stop();
         s.conn = null;
@@ -431,6 +451,22 @@ pub fn toggleStep(a: *App, s: *Session, turn: usize, step: usize) void {
 
 pub fn stepOpen(s: *const Session, turn: usize, step: usize) bool {
     return s.open_steps.contains((@as(u64, turn) << 32) | step);
+}
+
+/// Takes the queued prompt `i` back into the composer to be changed: its
+/// words before what the draft holds, its images with the draft's.
+pub fn editQueued(a: *App, s: *Session, i: usize) void {
+    if (i >= s.queue.items.len) return;
+    const q = s.queue.orderedRemove(i);
+    defer a.gpa.free(q.text);
+    defer a.gpa.free(q.images);
+    for (q.images) |im| a.attachments.append(a.gpa, im) catch im.deinit(a.gpa);
+    const had = a.composer.text(a.gpa);
+    defer a.gpa.free(had);
+    const kept = std.mem.trim(u8, had, " \r\n\t");
+    const both = if (kept.len == 0) a.gpa.dupe(u8, q.text) catch return else std.fmt.allocPrint(a.gpa, "{s}\n\n{s}", .{ q.text, kept }) catch return;
+    defer a.gpa.free(both);
+    draft.setText(a, both);
 }
 
 pub fn removeQueued(a: *App, s: *Session, i: usize) void {

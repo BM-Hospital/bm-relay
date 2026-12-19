@@ -7,6 +7,10 @@ const ui = myzig.ui;
 const app_mod = @import("../app/app.zig");
 const state = @import("../app/state.zig");
 const draft = @import("../app/draft.zig");
+const orchestra = @import("../app/orchestra.zig");
+const agents = @import("agents.zig");
+const sessions = @import("../app/sessions.zig");
+const transcript = @import("../model/transcript.zig");
 const turns = @import("../app/turns.zig");
 const agent = @import("../app/agent.zig");
 const format = @import("../app/format.zig");
@@ -48,9 +52,11 @@ pub fn draw(a: *App, c: *ui.Context) void {
 /// What waits above the composer: a retry, prompts steering the turn,
 /// the queue.
 fn dock(a: *App, c: *ui.Context, s: *Session) void {
-    if (s.thread.recovery == null and s.steering.items.len == 0 and s.queue.items.len == 0) return;
+    const handed = handedOut(a, c.alloc(), s);
+    if (s.thread.recovery == null and s.steering.items.len == 0 and s.queue.items.len == 0 and handed.len == 0) return;
     const d = ui.div(c).column().wFull().px(6);
     defer d.end();
+    for (handed) |task| taskRow(a, c, task);
     if (s.thread.recovery) |r| {
         const row = dockRow(c);
         defer row.end();
@@ -67,6 +73,7 @@ fn dock(a: *App, c: *ui.Context, s: *Session) void {
     }
     var remove: ?usize = null;
     var now: ?usize = null;
+    var edit: ?usize = null;
     for (s.queue.items, 0..) |q, i| {
         c.keyed(i);
         const row = dockRow(c);
@@ -74,7 +81,15 @@ fn dock(a: *App, c: *ui.Context, s: *Session) void {
         _ = row.hover(t.alpha_100);
         label(c, if (i == 0) "Next" else "Then");
         const line = q.text[0 .. std.mem.indexOfScalar(u8, q.text, '\n') orelse q.text.len];
-        clippedText(c, if (line.len > 0) line else "Images");
+        {
+            // Its words take it back into the composer, to be changed.
+            const words = ui.div(c).grow().w(0).clip().control();
+            ui.text(c, if (line.len > 0) line else "Images", .{ .size = 13 });
+            words.end();
+            if (words.hovered()) c.cursor = .hand;
+            ui.tooltip(c, words.interaction(), "Back into the composer, to change it");
+            if (comp.press(words)) edit = i;
+        }
         if (q.images.len > 0) ui.text(c, if (q.images.len == 1) "1 image" else c.print("{d} images", .{q.images.len}), .{ .size = 12, .color = t.gray_700 });
         // While a turn runs: send it now, into the turn or stopping it.
         if (hot and s.thread.running()) {
@@ -87,14 +102,114 @@ fn dock(a: *App, c: *ui.Context, s: *Session) void {
             if (comp.press(b)) now = i;
         }
         {
-            const x = ui.div(c).w(20).h(20).center().rounded(5).opacity(if (hot) 1 else 0);
+            const e = ui.div(c).w(20).h(20).center().rounded(5).opacity(if (hot) 1 else 0).control().hover(t.alpha_200);
+            comp.icon(c, "pencil", .{ .size = 12, .color = t.gray_900 });
+            e.end();
+            if (hot) ui.tooltip(c, e.interaction(), "Edit");
+            if (hot and comp.press(e)) edit = i;
+        }
+        {
+            const x = ui.div(c).w(20).h(20).center().rounded(5).opacity(if (hot) 1 else 0).control().hover(t.alpha_200);
             comp.icon(c, "x", .{ .size = 12, .color = t.gray_900 });
             x.end();
+            if (hot) ui.tooltip(c, x.interaction(), "Remove");
             if (hot and comp.press(x)) remove = i;
         }
         row.end();
     }
-    if (remove) |i| turns.removeQueued(a, s, i) else if (now) |i| turns.sendNow(a, s, i);
+    if (remove) |i| turns.removeQueued(a, s, i) else if (now) |i| turns.sendNow(a, s, i) else if (edit) |i| {
+        turns.editQueued(a, s, i);
+        c.focus = a.composer.id;
+    }
+}
+
+/// The tasks `s` handed out that are still going, or ended in its last turn.
+fn handedOut(a: *App, ar: std.mem.Allocator, s: *Session) []*orchestra.Task {
+    const all = orchestra.tasksOf(a, ar, s);
+    if (all.len == 0) return all;
+    const since = if (s.thread.last()) |turn| turn.started else 0;
+    var out: std.ArrayList(*orchestra.Task) = .empty;
+    // The oldest first, as they were handed out.
+    var i = all.len;
+    while (i > 0) : (i -= 1) {
+        const task = all[i - 1];
+        if (!task.finished() or task.ended >= since) out.append(ar, task) catch {};
+    }
+    return out.items;
+}
+
+/// A task in a line: who does it and what it is doing now, in words
+/// ("Codex is editing src/auth.zig"); its session, and Stop, at hand.
+fn taskRow(a: *App, c: *ui.Context, task: *orchestra.Task) void {
+    c.keyed(.{ "task", task.id });
+    const child = a.byKey(task.child);
+    const lk = agents.taskLook(task, child);
+    const row = dockRow(c);
+    const hot = row.hovered();
+    _ = row.hover(t.alpha_100);
+    {
+        const m = ui.div(c).w(14).h(14).center();
+        defer m.end();
+        if (task.status == .running and !std.mem.eql(u8, lk.label, "Waiting for you")) comp.spinnerIn(c, 12, lk.color) else comp.dot(c, lk.color);
+    }
+    const name = a.agentName(task.agent);
+    ui.text(c, name, .{ .size = 13, .weight = .medium });
+    {
+        const b = ui.div(c).grow().w(0).clip();
+        defer b.end();
+        var buf: [32]u8 = undefined;
+        const words = switch (task.status) {
+            .running => if (std.mem.eql(u8, lk.label, "Waiting for you")) "waits for you to allow a step" else c.print("is {s}", .{orchestra.activity(a, c.alloc(), task)}),
+            .queued => "waits for a free slot",
+            .done => if (task.stat.len > 0 and task.landed == .none)
+                c.print("finished {s} · {s} · {s}", .{ task.title, transcript.duration(&buf, task.ended - task.started), orchestra.statLine(task) })
+            else if (task.landed == .merged)
+                c.print("finished {s} · merged", .{task.title})
+            else
+                c.print("finished {s} · {s}", .{ task.title, transcript.duration(&buf, task.ended - task.started) }),
+            .failed => c.print("failed: {s}", .{firstOf(task.report)}),
+            .stopped => "was stopped",
+        };
+        ui.text(c, words, .{ .size = 13, .color = if (task.status == .failed) t.red_900 else t.gray_700 });
+    }
+    if (child) |ch| {
+        const o = ui.div(c).row().h(22).px(8).itemsCenter().rounded(6).border(t.line).hover(t.alpha_200).control().opacity(if (hot) 1 else 0);
+        ui.text(c, "Open", .{ .size = 12, .color = t.gray_1000 });
+        o.end();
+        if (hot and comp.press(o)) {
+            row.end();
+            return sessions.select(a, ch);
+        }
+    }
+    if (task.open() and task.stat.len > 0) {
+        const m = ui.div(c).row().h(22).px(8).gap(4).itemsCenter().rounded(6).border(t.line).hover(t.alpha_200).control();
+        comp.icon(c, "merge", .{ .size = 11, .color = t.gray_1000 });
+        ui.text(c, "Merge", .{ .size = 12, .color = t.gray_1000 });
+        m.end();
+        ui.tooltip(c, m.interaction(), c.print("Merge {s} into this folder", .{task.branch.?}));
+        if (comp.press(m)) {
+            row.end();
+            _ = orchestra.finish(a, task, false);
+            return;
+        }
+    }
+    if (task.phase == .merging) comp.spinnerIn(c, 12, t.gray_700);
+    if (!task.finished()) {
+        const x = ui.div(c).row().h(22).px(8).gap(4).itemsCenter().rounded(6).border(t.line).hover(t.alpha_200).control();
+        comp.icon(c, "square", .{ .size = 10, .color = t.gray_1000 });
+        ui.text(c, "Stop", .{ .size = 12, .color = t.gray_1000 });
+        x.end();
+        if (comp.press(x)) {
+            row.end();
+            return orchestra.stop(a, task);
+        }
+    }
+    row.end();
+}
+
+fn firstOf(text: []const u8) []const u8 {
+    const line = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+    return line[0..@min(line.len, 120)];
 }
 
 fn dockRow(c: *ui.Context) ui.Div {
