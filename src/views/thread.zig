@@ -279,7 +279,12 @@ fn drawTurn(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, fil
         defer ans.end();
         if (turn.md == null) turn.md = ui.Markdown.init(a.gpa);
         const from = c.nodes.items.len;
-        const r = ui.markdown(c, answer, .{ .state = &turn.md.?, .streaming = turn.running() or answer.len < whole.len, .size = 14, .images = @import("../app/pictures.zig").reader(a, c, s) });
+        const streaming = turn.running() or answer.len < whole.len;
+        // While it streams the answer only grows: a key of it lets the
+        // document compare its ends, not the whole reply, each frame. A
+        // tool call after it starts another answer: another key.
+        const key: ?u64 = if (streaming) std.hash.Wyhash.hash(0, std.mem.asBytes(&[4]u64{ s.key, index, turn.answerStart(), @bitCast(turn.started) })) else null;
+        const r = ui.markdown(c, answer, .{ .state = &turn.md.?, .streaming = streaming, .stream = key, .extensions = md_ext, .size = 14, .images = @import("../app/pictures.zig").reader(a, c, s) });
         if (r.link) |url| _ = myzig.shell.openUrl(url);
         viewer.clickable(a, c, from);
         if (r.copied != null) a.copiedToast("Copied");
@@ -293,6 +298,9 @@ fn drawTurn(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, fil
 /// more of what is still to show, a fifth of it or two letters at the least,
 /// so an answer the agent sends in lumps reads as it is written. A turn
 /// that did not run here, or that has caught up, shows all of it.
+/// Models write steps as "Then:" and "2. Run it" on the next line: a list.
+pub const md_ext: ui.MarkdownExtensions = .{ .any_number_interrupts = true };
+
 fn flow(c: *ui.Context, turn: *Turn, whole: []const u8) []const u8 {
     if (!turn.timed or turn.shown >= whole.len) {
         turn.shown = whole.len;

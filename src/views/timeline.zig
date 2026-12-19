@@ -314,7 +314,7 @@ fn say(a: *App, c: *ui.Context, s: *Session, body: []const u8) void {
     const d = ui.div(c).wFull().pt(5).pb(7);
     defer d.end();
     const from = c.nodes.items.len;
-    const r = ui.markdown(c, std.mem.trim(u8, body, " \r\n\t"), .{ .size = 14, .images = @import("../app/pictures.zig").reader(a, c, s) });
+    const r = ui.markdown(c, std.mem.trim(u8, body, " \r\n\t"), .{ .extensions = @import("thread.zig").md_ext, .size = 14, .images = @import("../app/pictures.zig").reader(a, c, s) });
     @import("viewer.zig").clickable(a, c, from);
     if (r.link) |url| _ = @import("myzig").shell.openUrl(url);
 }

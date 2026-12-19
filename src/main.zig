@@ -119,6 +119,8 @@ pub fn main(init: std.process.Init) !void {
     });
     // Files dragged from other apps reach the composer's drop target.
     if (a.window) |w| myzig.systemDrop(w, &a.dnd, &.{}) catch |e| std.log.warn("drops: {s}", .{@errorName(e)});
+    // Short of memory: the windows' caches go, then what idle sessions hold.
+    app.onMemoryPressure(.of(&a, agent.lowMemory)) catch {};
     app.run() catch |e| std.log.err("run: {s}", .{@errorName(e)});
     agent.stopAll(&a);
     // The agents' connections are freed as their ends come in.

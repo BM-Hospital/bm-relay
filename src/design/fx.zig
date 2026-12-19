@@ -5,13 +5,6 @@ const std = @import("std");
 const ui = @import("myzig").ui;
 const t = @import("tokens.zig");
 
-/// Frames a second the effects ask for while they move.
-const fps: f32 = 30;
-
-fn tick(c: *ui.Context) void {
-    c.frameIn(1.0 / fps);
-}
-
 /// Sets a gradient on `d`, kept in the frame's memory.
 fn gradient(c: *ui.Context, d: ui.Div, g: ui.Gradient) void {
     const ar = c.alloc();
@@ -32,21 +25,30 @@ pub const ring_pad: f32 = 3;
 pub fn ring(c: *ui.Context, size: f32, radius: f32, on: bool) ui.Div {
     const box = ui.div(c).w(size + 2 * ring_pad).h(size + 2 * ring_pad).center().rounded(radius + ring_pad);
     if (on) {
-        const turn: f32 = @floatCast(@mod(c.time, 1.2) / 1.2 * 360);
         // A third of the way round, then the track: from the tail's fade
         // to the head, as light as the effects' pink goes.
         const track = t.gray_1000.alpha(0.12);
-        gradient(c, box, .{ .kind = .conic, .start = turn, .oklab = true, .stops = &.{
+        gradient(c, box, .{ .kind = .conic, .start = 0, .oklab = true, .stops = &.{
             .{ .color = track, .at = 0 },
             .{ .color = track, .at = 0.6 },
             .{ .color = purple.alpha(0.5), .at = 0.72 },
             .{ .color = pink, .at = 0.92 },
             .{ .color = blush.mix(.white, 0.4), .at = 1 },
         } });
-        tick(c);
+        // The arc turns as a motion track: frames that only turn it run
+        // no view code. 72 steps a turn.
+        ui.motion.clockWith(c, box.index, 1.2, 72, Turn{}, Turn.apply);
     }
     return box;
 }
+
+const Turn = struct {
+    /// The gradient's start, a turn's `at` of the way round. It is the
+    /// frame's own (`gradient`, in its arena), made for this box alone.
+    fn apply(_: Turn, at: f32, n: *ui.Node) void {
+        if (n.style.gradient) |g| @constCast(g).start = at * 360;
+    }
+};
 
 /// The solid base a ringed mark sits on, a hair inside the ring.
 pub fn ringBase(c: *ui.Context, size: f32, radius: f32) ui.Div {
@@ -483,13 +485,13 @@ test "a key throws a puff of snow, a draft sent more, and they settle" {
 }
 
 /// Work under way: an arc a quarter and more of the way round, fading to
-/// its tail, turning once in 0.8 s, on a faint track.
+/// its tail, turning once in 0.8 s, on a faint track. Drawn once; the turn
+/// is a motion track, so frames that only turn it run no view code.
 pub fn spinner(c: *ui.Context, size: f32, color: ui.Color) void {
-    const turn: f32 = @floatCast(@mod(c.time, 0.8) / 0.8);
-    // 32 steps a turn: smooth, and the same picture each step, drawn once.
-    const step = @floor(turn * 32) / 32;
-    c.frameIn(@floatCast(@max(0.004, (@floor(turn * 32) + 1) / 32 * 0.8 - @mod(c.time, 0.8))));
-    _ = ui.canvas(c, .{ .w = size, .h = size }, .{}, Arc{ .turn = step, .color = color }, drawArc);
+    const box = ui.div(c).w(size).h(size);
+    _ = ui.canvas(c, .{ .w = size, .h = size }, .{}, Arc{ .turn = 0, .color = color }, drawArc);
+    box.end();
+    ui.motion.spin(c, box.index, 0.8);
 }
 
 const Arc = struct { turn: f32, color: ui.Color };
