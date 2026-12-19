@@ -189,9 +189,37 @@ fn tail(a: *App, c: *ui.Context, s: *Session, dimmed: bool) void {
     if (s.opening and items.len > 0) loading(c, "Loading the session…");
     agents.pill(a, c, s);
     if (s.permission) |p| prompts.permission(a, c, s, p);
+    taskAsks(a, c, s);
     if (s.question(c.alloc())) |q| prompts.question(a, c, s, q.turn, q.q);
     if (s.err) |e| errorCard(a, c, s, e);
     if (s.snap) |sn| if (sn.after != null and !s.thread.running()) restoreRow(a, c);
+}
+
+/// The approvals the tasks `s` handed out wait on, answered here: the
+/// user stays in the lead's session.
+fn taskAsks(a: *App, c: *ui.Context, s: *Session) void {
+    const orchestra = @import("../app/orchestra.zig");
+    for (orchestra.tasksOf(a, c.alloc(), s)) |task| {
+        if (task.status != .running) continue;
+        const child = a.byKey(task.child) orelse continue;
+        const p = child.permission orelse continue;
+        c.keyed(.{ "task-ask", task.id });
+        const box = ui.div(c).column().wFull().gap(6);
+        defer box.end();
+        {
+            const h = ui.div(c).row().wFull().gap(8).px(4).itemsCenter();
+            defer h.end();
+            comp.icon(c, "users", .{ .size = 12, .color = t.pink_900 });
+            ui.text(c, a.agentName(task.agent), .{ .size = 12, .weight = .semibold });
+            {
+                const n = ui.div(c).grow().w(0).clip();
+                defer n.end();
+                ui.text(c, c.print("t{d} · {s}", .{ task.id, task.title }), .{ .size = 12, .color = t.gray_700 });
+            }
+            if (comp.textButton(c, "Open")) return sessions.select(a, child);
+        }
+        prompts.permission(a, c, child, p);
+    }
 }
 
 fn loading(c: *ui.Context, what: []const u8) void {

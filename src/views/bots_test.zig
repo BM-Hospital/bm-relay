@@ -117,3 +117,47 @@ test "the sidebar's Chat tab lists chats as before; Super Agent, leads and their
     for (0..3) |_| tester.frame();
     try std.testing.expect(a.active == plain);
 }
+
+test "a task's approval is answered in its lead's session" {
+    const gpa = std.testing.allocator;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.data.mute = true;
+    const w = a.workspaces.items[0];
+    const lead = state.Session.create(gpa, a.newKey(), "none");
+    lead.lead = true;
+    lead.saved_title = try gpa.dupe(u8, "Split the refactor");
+    try w.sessions.append(gpa, lead);
+    const child = state.Session.create(gpa, a.newKey(), "codex");
+    child.task = 1;
+    child.depth = 1;
+    try w.sessions.append(gpa, child);
+    const orchestra = @import("../app/orchestra.zig");
+    const tk = try gpa.create(orchestra.Task);
+    tk.* = .{ .id = 1, .parent = lead.key, .child = child.key, .agent = try gpa.dupe(u8, "codex"), .title = try gpa.dupe(u8, "Run the tests"), .prompt = try gpa.dupe(u8, "x"), .depth = 1, .status = .running };
+    try a.tasks.append(gpa, tk);
+    const p = try gpa.create(state.Pending);
+    p.* = .{ .arena = .init(gpa), .request = .null, .tool = .{ .id = "c1", .name = "", .kind = "execute", .title = "npm test", .status = "pending", .input = null }, .options = &.{}, .preview = null };
+    const opts = try p.arena.allocator().alloc(@TypeOf(p.options[0]), 2);
+    opts[0] = .{ .id = "ok", .name = "Allow", .kind = "allow_once" };
+    opts[1] = .{ .id = "no", .name = "Reject", .kind = "reject_once" };
+    p.options = opts;
+    child.permission = p;
+    a.active = lead;
+    a.side = .super;
+    a.page = .session;
+    defer a.active = null;
+    var h: AView = .{ .a = a };
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&h, AView.view), .{ .width = 1280, .height = 860, .theme = t.theme(), .dark = true });
+    defer tester.deinit();
+    for (0..3) |_| tester.frame();
+    try std.testing.expect(tester.containsText("t1 · Run the tests"));
+    try std.testing.expect(tester.containsText("Run"));
+    try tester.clickText("Deny");
+    for (0..3) |_| tester.frame();
+    try std.testing.expect(child.permission == null);
+    try std.testing.expect(!tester.containsText("t1 · Run the tests"));
+}
