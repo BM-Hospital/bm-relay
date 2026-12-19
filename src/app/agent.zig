@@ -660,6 +660,26 @@ pub fn restIdle(a: *App, keep: [2]?*Session) void {
     };
 }
 
+/// The system is short of memory (myzig has let its own caches go): the
+/// sessions not on screen let go of what they can make again. Those put
+/// down let their turns go; the others their answers' parsed Markdown,
+/// parsed again when shown. Critical: idle agents are put down too.
+pub fn lowMemory(a: *App, level: @import("myzig").MemoryPressure) void {
+    if (level == .critical) restIdle(a, .{ a.active, a.beside });
+    for (a.workspaces.items) |w| for (w.sessions.items) |s| {
+        if (s == a.active or s == a.beside) continue;
+        if (s.rested and s.conn == null) {
+            release(a, s);
+            continue;
+        }
+        for (s.thread.turns.items) |turn| if (turn.md) |*m| {
+            m.deinit();
+            turn.md = null;
+        };
+    };
+    a.redraw();
+}
+
 /// `s` is among the last `n` sessions shown.
 fn seen(a: *App, s: *Session, n: usize) bool {
     for (a.recent.items[0..@min(n, a.recent.items.len)]) |k| if (k == s.key) return true;

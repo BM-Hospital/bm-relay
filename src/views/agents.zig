@@ -286,7 +286,7 @@ fn watched(a: *App, c: *ui.Context) void {
         const r = ui.div(c).column().wFull().px(14).py(12).gap(6).rounded(10).bg(t.background_200).border(t.alpha_200);
         defer r.end();
         ui.text(c, "Report", .{ .size = 11, .weight = .medium, .color = t.gray_700 });
-        _ = ui.markdown(c, std.mem.trim(u8, text, " \r\n\t"), .{ .size = 13 });
+        _ = ui.markdown(c, std.mem.trim(u8, text, " \r\n\t"), .{ .extensions = @import("thread.zig").md_ext, .size = 13 });
     };
 }
 
@@ -371,7 +371,7 @@ fn report(c: *ui.Context, task: *const orchestra.Task, raw: []const u8) void {
     const r = ui.div(c).column().wFull().px(14).py(12).gap(6).rounded(10).bg(t.background_200).border(t.alpha_200);
     defer r.end();
     ui.text(c, if (task.status == .failed) "Why it failed" else "Report", .{ .size = 11, .weight = .medium, .color = t.gray_700 });
-    _ = ui.markdown(c, text, .{ .size = 13 });
+    _ = ui.markdown(c, text, .{ .extensions = @import("thread.zig").md_ext, .size = 13 });
 }
 
 /// A task's branch: what changed there, and Merge or Discard while it is
