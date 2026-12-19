@@ -66,6 +66,49 @@ Thử không cần tài khoản: thêm agent giả `node tools/mock-acp.mjs`.
 - Crash thì báo lỗi và ghi `crash.log` cạnh file state, lần mở sau báo lại
 - Settings → Storage: dọn session cũ của Claude Code, Codex, OpenCode
 - Giao diện sáng/tối, màu nhấn, cỡ chữ; MCP server, skill, mức sử dụng
+- Diff gập các đoạn không đổi; đọc file và tìm kiếm không cần hỏi (tắt được
+  trong Settings → Behaviour); "Always allow" cho sửa file, xóa, lệnh, web
+- Hiệu ứng tuyết trên ô soạn (đổi màu hoặc tắt trong Settings)
+
+## Super Agent
+
+Sidebar có hai tab: **Chat** là các session như trên, **Super Agent** là
+các lead session. Lead là một agent được giao việc cho các agent khác trên
+máy: Claude Code, Codex, Gemini, OpenCode, fx và các bot.
+
+Cách dùng: mở tab Super Agent (hoặc **Lead** cạnh một agent trong
+Agents & bots), rồi viết yêu cầu như giao cho trưởng nhóm. Nên nói rõ ai
+làm việc gì, việc nào song song, việc nào "sau khi … xong", việc nào chỉ
+đọc, và xong thì tự merge hay chờ bạn duyệt. Ví dụ:
+
+```
+1. Codex sửa bug login: sai 3 lần bị khoá vĩnh viễn, đúng ra chỉ 15 phút.
+2. Sau khi Codex xong, Reviewer review nhánh đó và chạy test (chỉ đọc).
+3. Review ổn thì merge, có lỗi thì gửi lại Codex sửa.
+```
+
+- Mỗi task là một session riêng, nằm dưới lead trong sidebar. Dải task
+  trên ô soạn cho biết ai đang làm gì; bấm vào bước trong timeline để xem
+  task bên phải. Task xin quyền thì card hiện ngay trong session lead.
+- Task có thể sửa file chạy trong **git worktree riêng**, trên nhánh
+  `relay/t<N>-…`, từ commit gần nhất (thay đổi chưa commit không có trong
+  đó). Xong thì app commit phần còn lại, đếm file đổi (+/−) và gửi kèm
+  báo cáo cho lead. **Merge** đưa nhánh vào thư mục, **Discard** bỏ đi.
+- Tối đa 3 task chạy cùng lúc; task có thể giao tiếp một cấp nữa. Task
+  được lưu qua lần khởi động lại.
+- Settings → Behaviour: cho task trong worktree chạy không cần hỏi (mặc
+  định tắt), thời gian tối đa một task (mặc định 30 phút).
+
+Bên dưới, app chạy một MCP server cục bộ (127.0.0.1, token riêng cho mỗi
+lead) với các tool `list_agents`, `delegate` (`after`, `isolate`), `wait`,
+`message`, `stop_task`, `merge_task`, `discard_task`. Agent hỗ trợ MCP qua
+HTTP kết nối thẳng; agent khác chạy `bm-relay --mcp-bridge <port>` làm cầu
+nối stdio.
+
+**Agents & bots**: xem agent nào đã cài và đăng nhập, mở chat hoặc lead
+session với nó. Bot là một agent kèm vai trò riêng (tên, chỉ dẫn, thư mục,
+có được làm lead không), ví dụ Reviewer chỉ review không sửa; lead gọi bot
+theo tên.
 
 ## Cấu trúc
 
@@ -73,7 +116,7 @@ Thử không cần tài khoản: thêm agent giả `node tools/mock-acp.mjs`.
 |---|---|
 | `src/acp/` | Tiến trình agent, JSON-RPC, giao thức ACP |
 | `src/model/` | Transcript của session, đọc tool call |
-| `src/host/` | git, state, skill, bộ chọn file, tác vụ nền |
-| `src/app/` | `App`: agent, session, lượt, bản nháp |
+| `src/host/` | git, state, skill, bộ chọn file, tác vụ nền, MCP relay (`relay.zig`) |
+| `src/app/` | `App`: agent, session, lượt, bản nháp, giao task (`orchestra.zig`) |
 | `src/views/` | Giao diện: sidebar, home, transcript, composer, settings… |
 | `src/design/` | Design token, control dùng chung, icon ([Lucide](https://lucide.dev)) |
