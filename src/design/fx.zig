@@ -36,17 +36,19 @@ pub fn ring(c: *ui.Context, size: f32, radius: f32, on: bool) ui.Div {
             .{ .color = blush.mix(.white, 0.4), .at = 1 },
         } });
         // The arc turns as a motion track: frames that only turn it run
-        // no view code. 72 steps a turn.
-        ui.motion.clockWith(c, box.index, 1.2, 72, Turn{}, Turn.apply);
+        // no view code. `steps` a turn.
+        ui.motion.clockWith(c, box.index, 1.2, Turn.steps, Turn{}, Turn.apply);
     }
     return box;
 }
 
 const Turn = struct {
-    /// The gradient's start, a turn's `at` of the way round. It is the
-    /// frame's own (`gradient`, in its arena), made for this box alone.
+    const steps = 72;
+    /// The gradient's start at step `at` of a turn (a clock track's value
+    /// is its step, 0 to `steps`). The gradient is the frame's own
+    /// (`gradient`, in its arena), made for this box alone.
     fn apply(_: Turn, at: f32, n: *ui.Node) void {
-        if (n.style.gradient) |g| @constCast(g).start = at * 360;
+        if (n.style.gradient) |g| @constCast(g).start = at * (360.0 / @as(f32, steps));
     }
 };
 
@@ -514,4 +516,12 @@ fn drawArc(a: Arc, p: *ui.Painter) void {
         seg.arc(r, r, ring_r, head - sweep + sweep * f0, head - sweep + sweep * f1 + 0.02, false);
         p.stroke(&seg, .color(a.color.alpha(0.12 + 0.88 * f1 * f1)), .{ .width = width, .cap = if (k == pieces - 1) .round else .butt });
     }
+}
+
+test "a ring's arc goes a quarter of the way round in a quarter of its steps" {
+    var g: ui.Gradient = .{ .kind = .conic, .start = 0, .stops = &.{} };
+    var n: ui.Node = undefined;
+    n.style.gradient = &g;
+    Turn.apply(.{}, Turn.steps / 4, &n);
+    try std.testing.expectApproxEqAbs(@as(f32, 90), g.start, 0.01);
 }
