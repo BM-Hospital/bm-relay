@@ -204,6 +204,69 @@ test "a task works in a worktree of its own; what it changed is counted, the nex
     try std.testing.expectEqual(orchestra.Task.Landed.discarded, t2.landed);
 }
 
+/// Task `t` writes `name` in its worktree, and ends.
+fn writeAndEnd(a: *App, t: *orchestra.Task, name: []const u8) !void {
+    const gpa = std.testing.allocator;
+    const path = try std.fs.path.join(gpa, &.{ t.worktree.?, name });
+    defer gpa.free(path);
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = "x\n" });
+    const child = a.byKey(t.child).?;
+    for (child.queue.items) |q| q.deinit(gpa);
+    child.queue.clearRetainingCapacity();
+    orchestra.turnEnded(a, child, .done);
+    settle();
+}
+
+test "a task after two others starts with both their branches merged" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "repo");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const repo = try std.fs.path.join(gpa, &.{ base, "repo" });
+    defer gpa.free(repo);
+    sh(repo, &.{ "init", "-q", "-b", "main" }) catch return error.SkipZigTest; // no git
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/a.txt", .data = "a\n" });
+    try sh(repo, &.{ "add", "-A" });
+    try sh(repo, &.{ "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", "first" });
+
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.data.mute = true;
+    const ws = a.workspaces.items[0];
+    gpa.free(ws.path);
+    ws.path = try gpa.dupe(u8, repo);
+    const lead = state.Session.create(gpa, a.newKey(), "none");
+    lead.lead = true;
+    try ws.sessions.append(gpa, lead);
+
+    const t1 = try newTask(a, 1, lead.key, "Code", &.{});
+    const t2 = try newTask(a, 2, lead.key, "Tests", &.{});
+    const t3 = try newTask(a, 3, lead.key, "Review", &.{ 1, 2 });
+    orchestra.pump(a);
+    settle();
+    try writeAndEnd(a, t1, "code.txt");
+    try writeAndEnd(a, t2, "test.txt");
+    settle();
+    try std.testing.expectEqual(orchestra.Task.Status.running, t3.status);
+    for ([_][]const u8{ "code.txt", "test.txt" }) |name| {
+        const p = try std.fs.path.join(gpa, &.{ t3.worktree.?, name });
+        defer gpa.free(p);
+        try std.Io.Dir.cwd().access(io, p, .{});
+    }
+    try std.testing.expectEqualStrings("", t3.note);
+    // Its own changes count from the merge: none yet.
+    try writeAndEnd(a, t3, "review.txt");
+    try std.testing.expect(std.mem.startsWith(u8, t3.stat, "1 file"));
+    try std.testing.expect(std.mem.indexOf(u8, t3.stat, "review.txt") != null);
+}
+
 test "git's numstat in words" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

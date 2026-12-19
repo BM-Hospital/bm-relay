@@ -211,6 +211,7 @@ fn list(a: *App, c: *ui.Context, s: *Session) void {
 /// One subagent in the list: how it does, its name and task, its steps.
 fn item(a: *App, c: *ui.Context, s: *Session, x: *Tool) void {
     c.keyed(x.id);
+    if (tools.relayed(x)) if (orchestra.ofCall(a, x)) |task| return relayItem(a, c, s, x, task);
     const lk = look(s, x);
     const d = tools.delegated(x) orelse [2][]const u8{ x.title, "" };
     const b = ui.div(c).row().wFull().h(48).px(12).gap(10).itemsCenter().rounded(8).bg(t.alpha_100.alpha(0.5)).border(t.line).hover(t.alpha_100).control();
@@ -228,6 +229,33 @@ fn item(a: *App, c: *ui.Context, s: *Session, x: *Tool) void {
     const steps = x.childCount();
     ui.text(c, c.print("{d} step{s}", .{ steps, if (steps == 1) "" else "s" }), .{ .size = 12, .color = t.gray_700 });
     if (!std.mem.eql(u8, lk.label, "Done")) ui.text(c, lk.label, .{ .size = 12, .weight = .medium, .color = lk.color });
+    comp.icon(c, "chevron-right", .{ .size = 12, .color = t.gray_700 });
+    b.end();
+    if (b.hovered()) c.cursor = .hand;
+    if (comp.press(b)) open(a, s, x);
+}
+
+/// A task handed to another agent here: its bot, its title, how long it took.
+fn relayItem(a: *App, c: *ui.Context, s: *Session, x: *Tool, task: *orchestra.Task) void {
+    const lk = taskLook(task, a.byKey(task.child));
+    const b = ui.div(c).row().wFull().h(48).px(12).gap(10).itemsCenter().rounded(8).bg(t.alpha_100.alpha(0.5)).border(t.line).hover(t.alpha_100).control();
+    {
+        const m = ui.div(c).w(14).h(14).center();
+        if (task.status == .running and !std.mem.eql(u8, lk.label, "Waiting for you")) comp.spinnerIn(c, 12, lk.color) else comp.dot(c, lk.color);
+        m.end();
+    }
+    {
+        const col = ui.div(c).column().grow().w(0).gap(2).clip();
+        defer col.end();
+        ui.text(c, if (task.bot) |id| (if (a.store.bot(id)) |bt| bt.name else id) else a.agentName(task.agent), .{ .size = 13, .weight = .medium, .color = t.gray_1000 });
+        ui.text(c, tools.firstLine(task.title), .{ .size = 12, .color = t.gray_700 });
+    }
+    if (task.started > 0) {
+        var buf: [32]u8 = undefined;
+        const upto = if (task.ended > 0) task.ended else a.now();
+        ui.text(c, transcript.duration(&buf, upto - task.started), .{ .size = 12, .color = t.gray_700 });
+    }
+    if (task.status != .done) ui.text(c, lk.label, .{ .size = 12, .weight = .medium, .color = lk.color });
     comp.icon(c, "chevron-right", .{ .size = 12, .color = t.gray_700 });
     b.end();
     if (b.hovered()) c.cursor = .hand;

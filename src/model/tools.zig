@@ -83,7 +83,7 @@ pub fn summarize(t: *const Tool) [2][]const u8 {
     return .{ verb, detail };
 }
 
-fn present(verb: []const u8) []const u8 {
+pub fn present(verb: []const u8) []const u8 {
     const pairs = [_][2][]const u8{ .{ "Ran", "Running" }, .{ "Edited", "Editing" }, .{ "Read", "Reading" }, .{ "Searched", "Searching" }, .{ "Fetched", "Fetching" }, .{ "Deleted", "Deleting" }, .{ "Moved", "Moving" }, .{ "Thought", "Thinking" }, .{ "Waited", "Waiting" }, .{ "Looked", "Looking" } };
     for (pairs) |p| if (eq(u8, verb, p[0])) return p[1];
     return verb;

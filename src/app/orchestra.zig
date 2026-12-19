@@ -31,6 +31,9 @@ pub const max_depth = 2;
 /// How long a `wait` holds before it says how the tasks are doing (s): under
 /// the minute an agent like Codex gives a tool by default.
 pub const wait_default = 45;
+/// The longest a `wait` holds (s): Claude Code and Codex end a tool call
+/// that takes a minute, and the lead then sees it fail.
+pub const wait_max = 50;
 
 pub const Task = struct {
     id: u32,
@@ -266,14 +269,19 @@ fn rpcError(ar: std.mem.Allocator, id: Value, code: i32, text: []const u8) struc
 const instructions =
     \\Hand work to the other coding agents on this computer (Claude Code, Codex, Gemini, opencode, fx and the user's bots).
     \\list_agents says which there are. delegate starts a task and answers at once with its id; wait gives the reports.
+    \\- A small change (a function, a file or two) is one task: the agent writes the code and its tests. Don't split it,
+    \\  and don't do it yourself in this session. Teams pay off for big work in parts that don't touch each other.
     \\- Write each task whole, as the user asked it: pass their words on nearly as they are, with what the agent needs
     \\  from this conversation (it sees nothing of it). Don't rewrite a request into your own plan unless you split it.
     \\- Run side by side only work that is independent. A step that needs another's result gets after:["t1"]: it starts
-    \\  once t1 is done, is given t1's report, and works on from t1's branch.
+    \\  once t1 is done, is given t1's report, and works on t1's branch (with several, their branches merged). So tests
+    \\  for new code go after the code, and a review after what it reviews: it then sees the code in its worktree.
     \\- A task that may change files works in a git worktree of its own, on branch relay/t<N>-..., from the folder's
-    \\  last commit (changes not committed are not in it). Its report lists the files it changed. merge_task brings
-    \\  its branch into the folder; discard_task throws it away; message sends it a correction first.
-    \\  Give isolate:false for reading, reviewing or answering a question: it then works in the folder itself.
+    \\  last commit (changes not committed are not in it). Its report lists the files it changed: you need not look at
+    \\  branches with git yourself. merge_task brings a branch into the folder (the last of a chain holds all of it);
+    \\  discard_task throws one away; message sends a task a correction.
+    \\  isolate:false is for questions about the folder as it is now: the task then works in the folder itself.
+    \\- wait holds at most 50 s: call it again until the tasks are done.
     \\- The user watches each task in its own session. When tasks finish, say in a line or two what came of them and
     \\  what is left to decide; don't repeat their reports.
 ;
@@ -307,10 +315,10 @@ const tool_list = [_]struct {
     },
     .{
         .name = "wait",
-        .description = "Waits for tasks to finish and gives their reports. Returns when all of them are done, or after timeout_seconds (45 by default) with how each is doing: call it again then.",
+        .description = "Waits for tasks to finish and gives their reports. Returns when all of them are done, or after timeout_seconds (45 by default, 50 at most) with how each is doing: call it again then, as often as needed.",
         .inputSchema = .{ .properties = .{
             .task_ids = .{ .type = "array", .description = "Ids from delegate", .items = .{} },
-            .timeout_seconds = .{ .type = "number", .description = "At most how long to wait, in seconds (1 to 600)" },
+            .timeout_seconds = .{ .type = "number", .description = "At most how long to wait, in seconds (1 to 50)" },
         }, .required = &.{"task_ids"} },
     },
     .{
@@ -465,7 +473,7 @@ fn wait(a: *App, ar: std.mem.Allocator, s: *Session, args: ?Value, asked: u32) S
         .float => |f| limit = @intFromFloat(f),
         else => {},
     };
-    limit = std.math.clamp(limit, 1, 600);
+    limit = std.math.clamp(limit, 1, wait_max);
     var all_done = true;
     for (ids) |v| {
         const t = own(a, s, idText(ar, v)) orelse continue;
@@ -487,6 +495,10 @@ fn statusText(a: *App, ar: std.mem.Allocator, s: *Session, ids: []const Value) [
             continue;
         };
         b.print(ar, "## t{d}: {s} ({s})\n", .{ t.id, t.title, a.agentName(t.agent) }) catch {};
+        if (t.finished() and t.ended > t.started and t.started > 0) {
+            var buf: [32]u8 = undefined;
+            b.print(ar, "Took {s}.\n", .{@import("../model/transcript.zig").duration(&buf, t.ended - t.started)}) catch {};
+        }
         if (!t.finished()) {
             pending += 1;
             if (t.status == .queued)
@@ -671,6 +683,8 @@ fn briefing(a: *App, t: *const Task, lead_name: []const u8) ?[]u8 {
     }
     b.print(a.gpa, "\n\n(Handed to you by {s}, another agent here.", .{lead_name}) catch return null;
     if (t.branch) |br| b.print(a.gpa, " You work in a git worktree of your own, on branch {s}: change files freely there; what you leave is committed for you as you finish.", .{br}) catch return null;
+    if (t.branch != null and t.after.len > 0) b.appendSlice(a.gpa, " It already holds the work of the tasks done before you.") catch return null;
+    if (t.note.len > 0) b.print(a.gpa, " Note: {s}.", .{std.mem.trimEnd(u8, t.note, ".")}) catch return null;
     b.appendSlice(a.gpa, " End with a short report of what you did and found: it is passed back.)") catch return null;
     return b.toOwnedSlice(a.gpa) catch null;
 }
@@ -761,8 +775,10 @@ pub fn activity(a: *App, ar: std.mem.Allocator, t: *const Task) []const u8 {
     const x = turn.lastTool() orelse return "thinking";
     const w = tools.step(x);
     const detail = tools.firstLine(tools.relative(a.cwdOf(s), w[1]));
-    if (detail.len == 0) return std.ascii.allocLowerString(ar, w[0]) catch w[0];
-    const verb = std.ascii.allocLowerString(ar, w[0]) catch w[0];
+    // "running zig build", as it works: not "ran".
+    const live = if (x.status.len == 0 or std.mem.eql(u8, x.status, "pending") or std.mem.eql(u8, x.status, "in_progress")) tools.present(w[0]) else w[0];
+    if (detail.len == 0) return std.ascii.allocLowerString(ar, live) catch live;
+    const verb = std.ascii.allocLowerString(ar, live) catch live;
     return std.fmt.allocPrint(ar, "{s} {s}", .{ verb, detail[0..@min(detail.len, 80)] }) catch verb;
 }
 
@@ -812,9 +828,13 @@ const Prepare = struct {
     branch: []const u8,
     /// What it starts from: the branch of a task it waited for, or HEAD.
     from: []const u8,
+    /// The branches of the other tasks it waited for, merged in on top.
+    also: []const []const u8 = &.{},
     rand: [4]u8,
     // Out.
     not_git: bool = false,
+    /// Branches of `also` that would not merge cleanly.
+    clash: []const u8 = "",
     err: ?[]const u8 = null,
     cwd: []const u8 = "",
     sha: []const u8 = "",
@@ -831,11 +851,15 @@ fn prepare(a: *App, t: *Task, folder: []const u8) void {
     const sl = slug(ar, t.title);
     j.branch = std.fmt.allocPrint(ar, "relay/t{d}{s}{s}", .{ t.id, if (sl.len > 0) "-" else "", sl }) catch "";
     // On from the last task it waited for whose branch is still its own.
+    // The others are merged into it, so it sees all their work.
+    var others: std.ArrayList([]const u8) = .empty;
     var i = t.after.len;
     while (i > 0) : (i -= 1) if (find(a, t.after[i - 1])) |d| if (d.branch) |br| if (d.landed == .none) {
-        j.from = ar.dupe(u8, br) catch "HEAD";
-        break;
+        const dep_br = ar.dupe(u8, br) catch continue;
+        if (std.mem.eql(u8, j.from, "HEAD")) j.from = dep_br else others.append(ar, dep_br) catch {};
     };
+    std.mem.reverse([]const u8, others.items);
+    j.also = others.items;
     t.phase = .preparing;
     jobs.spawn(Prepare, j, prepareWork, prepareDone);
 }
@@ -888,6 +912,24 @@ fn prepareWork(j: *Prepare) void {
         },
     }
     j.cwd = if (prefix.len > 0) std.fs.path.join(ar, &.{ j.dir, prefix }) catch j.dir else j.dir;
+    var clash: std.ArrayList(u8) = .empty;
+    for (j.also) |br| {
+        const msg = std.fmt.allocPrint(ar, "Merge {s}", .{br}) catch continue;
+        switch (git.run(ar, io, j.dir, &.{ "-c", "user.name=BM Relay", "-c", "user.email=relay@localhost", "merge", "--no-ff", "--no-edit", "-q", "-m", msg, br })) {
+            .ok => {},
+            .err => {
+                _ = git.run(ar, io, j.dir, &.{ "merge", "--abort" });
+                if (clash.items.len > 0) clash.appendSlice(ar, ", ") catch {};
+                clash.appendSlice(ar, br) catch {};
+            },
+        }
+    }
+    j.clash = clash.items;
+    // Its own changes are counted from here, not the merged work of others.
+    if (j.also.len > 0) switch (gitLine(ar, io, j.dir, &.{ "rev-parse", "HEAD" })) {
+        .ok => |x| j.sha = x,
+        .err => {},
+    };
 }
 
 fn prepareDone(j: *Prepare) void {
@@ -913,6 +955,10 @@ fn prepareDone(j: *Prepare) void {
         t.worktree = a.gpa.dupe(u8, j.dir) catch null;
         t.branch = a.gpa.dupe(u8, j.branch) catch null;
         t.base = a.gpa.dupe(u8, j.sha) catch null;
+        if (j.clash.len > 0) {
+            var buf: [700]u8 = undefined;
+            setText(a.gpa, &t.note, std.fmt.bufPrint(&buf, "These branches would not merge cleanly into its worktree, so it works without them: {s}", .{j.clash[0..@min(j.clash.len, 500)]}) catch "Some branches it waited for would not merge cleanly into its worktree.");
+        }
     }
     // Stopped while its worktree was made: it stays, to be thrown away.
     if (t.status != .running) {
