@@ -16,7 +16,7 @@ const App = app_mod.App;
 const Session = state.Session;
 
 pub fn permission(a: *App, c: *ui.Context, s: *Session, p: *state.Pending) void {
-    const cwd = if (a.workspaceOf(s)) |w| w.path else "";
+    const cwd = a.cwdOf(s);
     const detail = tools.relative(cwd, tools.summarize(&p.tool)[1]);
     const command = std.mem.eql(u8, p.tool.kind, "execute");
     const card = comp.card(c).wFull();

@@ -111,6 +111,9 @@ pub const Session = struct {
     /// The task it works on, and the session that handed it out (by id).
     task: ?u32 = null,
     parent_id: ?[]u8 = null,
+    /// The folder its agent works in when not its workspace's: a task's
+    /// git worktree.
+    cwd: ?[]u8 = null,
     updated: i64 = 0,
     /// Its turns have been loaded (or it is new).
     loaded: bool = true,
@@ -205,6 +208,7 @@ pub const Session = struct {
         if (s.bot) |x| gpa.free(x);
         if (s.token) |x| gpa.free(x);
         if (s.parent_id) |x| gpa.free(x);
+        if (s.cwd) |x| gpa.free(x);
         s.thread.deinit();
         s.dropReplay();
         s.options.deinit();

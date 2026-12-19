@@ -522,7 +522,7 @@ fn agent(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, at: usize,
             ui.text(c, words[0], .{ .size = 12, .color = if (live) t.gray_1000 else t.gray_700 });
             const d = ui.div(c).maxW(360).clip();
             defer d.end();
-            ui.text(c, tools.firstLine(tools.relative(if (a.workspaceOf(s)) |w| w.path else "", words[1])), .{ .size = 12, .mono = true, .color = t.gray_700 });
+            ui.text(c, tools.firstLine(tools.relative(a.cwdOf(s), words[1])), .{ .size = 12, .mono = true, .color = t.gray_700 });
         };
     }
     head.end();
@@ -596,7 +596,7 @@ fn step(a: *App, c: *ui.Context, s: *Session, turn: usize, x: *Tool, more: usize
         ui.text(c, words[0], .{ .size = 12, .weight = if (deleg) .medium else .regular, .color = if (deleg and !bad) t.gray_1000 else tone });
         {
             const d = ui.div(c).grow().w(0).clip();
-            const detail = tools.relative(if (a.workspaceOf(s)) |w| w.path else "", words[1]);
+            const detail = tools.relative(a.cwdOf(s), words[1]);
             ui.text(c, tools.firstLine(detail), .{ .size = 12, .mono = true, .color = if (now) t.gray_900 else t.gray_600 });
             d.end();
             // Cut off here: all of it under the pointer.

@@ -53,6 +53,7 @@ pub fn listSaved(a: *App, w: *Workspace) void {
         if (rec.bot.len > 0) s.bot = a.gpa.dupe(u8, rec.bot) catch null;
         if (rec.parent.len > 0) s.parent_id = a.gpa.dupe(u8, rec.parent) catch null;
         s.lead = rec.lead;
+        if (rec.worktree.len > 0) s.cwd = a.gpa.dupe(u8, rec.worktree) catch null;
         // A task's session opened again later: a session of its own now.
         if (s.parent_id != null) s.depth = 1;
         w.sessions.append(a.gpa, s) catch {};

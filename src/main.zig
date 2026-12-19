@@ -85,6 +85,8 @@ pub fn main(init: std.process.Init) !void {
     // The colors before the window opens: its first frame is in them.
     @import("app/appearance.zig").start(&a);
     sessions.loadAll(&a);
+    // The tasks leads handed out in earlier runs.
+    @import("app/orchestra.zig").restore(&a);
     // The last run crashed: said once, until closed.
     if (crash.takeLast(gpa, init.io)) |text| {
         defer gpa.free(text);

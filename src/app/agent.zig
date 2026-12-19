@@ -75,8 +75,8 @@ pub fn connect(a: *App, s: *Session, ws: *Workspace, open: Open) void {
         return;
     }
     // An agent started ahead for this folder: its start is behind it.
-    const spare = take(a, s, ws, prof.command);
-    const conn = spare orelse switch (start(a, ws, prof.command)) {
+    const spare = if (s.cwd == null) take(a, s, ws, prof.command) else null;
+    const conn = spare orelse switch (start(a, s.cwd orelse ws.path, prof.command)) {
         .conn => |c| c,
         .failed => |f| return s.setError(startFailed(a, prof.name, f.exe, f.err)),
     };
@@ -106,15 +106,15 @@ const Started = union(enum) {
     failed: struct { exe: []const u8, err: anyerror },
 };
 
-/// Starts an agent's process in `ws`'s folder.
-fn start(a: *App, ws: *Workspace, command: []const []const u8) Started {
+/// Starts an agent's process in folder `dir`.
+fn start(a: *App, dir: []const u8, command: []const []const u8) Started {
     // An agent npx starts runs from npx's cache with node: npx would first
     // ask the registry for a newer version, a second or two each time.
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
     const argv = npx.direct(arena.allocator(), a.io, a.env, command) orelse command;
     npx.check(a.gpa, a.io, a.env, command);
-    const conn = rpc.Conn.start(a.gpa, a.io, .{ .argv = argv, .cwd = ws.path, .env = a.env }, .{ .ctx = a, .message = onMessage, .exited = onExited }) catch |e|
+    const conn = rpc.Conn.start(a.gpa, a.io, .{ .argv = argv, .cwd = dir, .env = a.env }, .{ .ctx = a, .message = onMessage, .exited = onExited }) catch |e|
         return .{ .failed = .{ .exe = a.print("{s}", .{argv[0]}), .err = e } };
     return .{ .conn = conn };
 }
@@ -199,12 +199,12 @@ fn greeted(a: *App, conn: *rpc.Conn, op: *Op, s: *Session) void {
                 return;
             }
             if (op.keep_turns and s.caps.resumes) {
-                conn.request("session/resume", .{ .sessionId = id, .cwd = ws.path, .mcpServers = servers }, .{ .ctx = op, .func = resumed });
+                conn.request("session/resume", .{ .sessionId = id, .cwd = s.cwd orelse ws.path, .mcpServers = servers }, .{ .ctx = op, .func = resumed });
                 return;
             }
             if (op.keep_turns) replayInto(a, s);
             op.keep_turns = false;
-            conn.request("session/load", .{ .sessionId = id, .cwd = ws.path, .mcpServers = servers }, .{ .ctx = op, .func = opened });
+            conn.request("session/load", .{ .sessionId = id, .cwd = s.cwd orelse ws.path, .mcpServers = servers }, .{ .ctx = op, .func = opened });
         },
         .new => {
             // No session yet: the agent makes one at the first prompt
@@ -259,7 +259,7 @@ pub fn create(a: *App, s: *Session) void {
         systemPrompt: ?[]const struct { type: []const u8 = "text", text: []const u8 } = null,
         _meta: ?json.Value = null,
     };
-    var p: Params = .{ .cwd = ws.path, .mcpServers = servers };
+    var p: Params = .{ .cwd = s.cwd orelse ws.path, .mcpServers = servers };
     if (text.len > 0 and takesInstructions(a, s)) {
         if (std.mem.eql(u8, s.agent, "fx")) {
             p.systemPrompt = &.{.{ .text = text }};
@@ -352,7 +352,7 @@ fn resumed(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
     defer arena.deinit();
     op.keep_turns = false;
     replayInto(a, s);
-    conn.request("session/load", .{ .sessionId = id, .cwd = ws.path, .mcpServers = mcpServers(a, arena.allocator(), s) }, .{ .ctx = op, .func = opened });
+    conn.request("session/load", .{ .sessionId = id, .cwd = s.cwd orelse ws.path, .mcpServers = mcpServers(a, arena.allocator(), s) }, .{ .ctx = op, .func = opened });
 }
 
 fn opened(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
@@ -577,7 +577,7 @@ fn permission(a: *App, s: *Session, conn: *rpc.Conn, id: json.Value, params: ?js
         a.redraw();
         return;
     }
-    const cwd = if (a.workspaceOf(s)) |w| w.path else "";
+    const cwd = a.cwdOf(s);
     p.preview = tools.editPreview(ar, a.io, &p.tool, cwd);
     s.permission = p;
     a.notify(a.label(s), tools.question(&p.tool));
@@ -606,6 +606,8 @@ fn onExited(ctx: *anyopaque, conn: *rpc.Conn, why: []const u8) void {
 fn ahead(a: *App, s: *Session, p: *const state.Pending) ?[]const u8 {
     const opt = p.optionOf("allow_once") orelse p.optionOf("allow_always") orelse return null;
     if (a.store.data.read_freely and tools.onlyReads(&p.tool)) return opt;
+    // A task in a worktree of its own, where the user let those run.
+    if (a.store.data.task_auto_allow and s.task != null and s.cwd != null) return opt;
     var buf: [256]u8 = undefined;
     const g = tools.grant(&buf, &p.tool);
     for (s.grants.items) |x| if (std.mem.eql(u8, x, g)) return opt;
@@ -805,7 +807,7 @@ pub fn park(a: *App, agent_id: []const u8, ws: *Workspace) void {
         a.gpa.free(command);
         return a.gpa.destroy(sp);
     };
-    const conn = switch (start(a, ws, prof.command)) {
+    const conn = switch (start(a, ws.path, prof.command)) {
         .conn => |c| c,
         .failed => {
             a.gpa.free(agent);

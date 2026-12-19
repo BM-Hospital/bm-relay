@@ -322,7 +322,7 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
     if (s.tally == null) s.tally = .{ .before = git.cloneChanges(a.gpa, ws.status), .from = s.thread.turns.items.len - 1 };
     if (s.option("model")) |m| a.store.putSession(.{ .id = id, .agent = s.agent, .cwd = ws.path, .model = m.current, .updated = a.now() }) else a.store.putSession(.{ .id = id, .agent = s.agent, .cwd = ws.path, .updated = a.now() });
     // What it was started as, kept for when it opens again.
-    if (s.thread.turns.items.len == 1) a.store.putSession(.{ .id = id, .agent = "", .cwd = "", .bot = s.bot orelse "", .lead = s.lead, .parent = s.parent_id orelse "" });
+    if (s.thread.turns.items.len == 1) a.store.putSession(.{ .id = id, .agent = "", .cwd = "", .bot = s.bot orelse "", .lead = s.lead, .parent = s.parent_id orelse "", .worktree = s.cwd orelse "" });
     if (s.thread.turns.items.len == 1) a.store.putSession(.{ .id = id, .agent = "", .cwd = "", .title = firstLine(text) });
     a.store.save();
     a.settings.clearSkipped(a.gpa);

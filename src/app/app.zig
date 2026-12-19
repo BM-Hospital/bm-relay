@@ -199,6 +199,12 @@ pub const App = struct {
         return null;
     }
 
+    /// The folder `s`'s agent works in: a task's worktree, or its folder.
+    pub fn cwdOf(a: *const App, s: *const Session) []const u8 {
+        if (s.cwd) |c| return c;
+        return if (a.workspaceOf(s)) |w| w.path else "";
+    }
+
     pub fn workspaceIndex(a: *const App, w: *const Workspace) ?usize {
         for (a.workspaces.items, 0..) |x, i| if (x == w) return i;
         return null;

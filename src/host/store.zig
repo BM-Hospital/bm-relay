@@ -42,6 +42,35 @@ pub const Saved = struct {
     bot: []const u8 = "",
     lead: bool = false,
     parent: []const u8 = "",
+    /// The git worktree a task worked in, when it had one of its own.
+    worktree: []const u8 = "",
+};
+
+/// A task a lead handed out (`app/orchestra.zig`), kept across runs.
+pub const Task = struct {
+    id: u32,
+    /// The lead's session and the task's own, by their agents' ids.
+    parent: []const u8 = "",
+    child: []const u8 = "",
+    agent: []const u8,
+    bot: []const u8 = "",
+    title: []const u8 = "",
+    prompt: []const u8 = "",
+    depth: u8 = 1,
+    /// "queued", "running", "done", "failed" or "stopped".
+    status: []const u8 = "done",
+    report: []const u8 = "",
+    started: i64 = 0,
+    ended: i64 = 0,
+    after: []const u32 = &.{},
+    /// Its worktree and branch, the commit they started from, what changed
+    /// there, and whether it was merged or thrown away ("merged",
+    /// "discarded").
+    worktree: []const u8 = "",
+    branch: []const u8 = "",
+    base: []const u8 = "",
+    stat: []const u8 = "",
+    landed: []const u8 = "",
 };
 
 pub const Mcp = struct {
@@ -94,6 +123,12 @@ pub const Data = struct {
     /// Calls that only read (files, searches, thinking) go ahead without
     /// asking.
     read_freely: bool = true,
+    /// A task in a worktree of its own runs without asking.
+    task_auto_allow: bool = false,
+    /// How long a task may work before it is stopped (minutes).
+    task_minutes: u32 = 30,
+    /// The tasks leads handed out, the last ones.
+    tasks: []const Task = &.{},
     /// The agent new sessions use.
     agent: []const u8 = "claude",
     /// The default agents this file has been offered: one added to the
@@ -264,6 +299,7 @@ pub const Store = struct {
             if (with.name.len > 0) x.name = s.dupe(with.name);
             if (with.bot.len > 0) x.bot = s.dupe(with.bot);
             if (with.parent.len > 0) x.parent = s.dupe(with.parent);
+            if (with.worktree.len > 0) x.worktree = s.dupe(with.worktree);
             if (with.lead) x.lead = true;
             s.data.sessions = list.items;
             return;
@@ -277,6 +313,7 @@ pub const Store = struct {
         n.name = s.dupe(with.name);
         n.bot = s.dupe(with.bot);
         n.parent = s.dupe(with.parent);
+        n.worktree = s.dupe(with.worktree);
         list.append(s.a(), n) catch return;
         s.data.sessions = list.items;
     }

@@ -40,7 +40,7 @@ test "a lead's calls: who is here, a task for no agent, an unknown token" {
 
     const list = try ask(a, &srv, "0123456789abcdef", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
     defer gpa.free(list.reply);
-    for ([_][]const u8{ "list_agents", "delegate", "wait", "message", "stop_task" }) |n|
+    for ([_][]const u8{ "list_agents", "delegate", "wait", "message", "stop_task", "merge_task", "discard_task" }) |n|
         try std.testing.expect(std.mem.indexOf(u8, list.reply, n) != null);
 
     const agents = try ask(a, &srv, "0123456789abcdef", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_agents\",\"arguments\":{}}}");
@@ -58,4 +58,156 @@ test "a lead's calls: who is here, a task for no agent, an unknown token" {
 
     const refused = try ask(a, &srv, "wrong", "{}");
     try std.testing.expectEqual(@as(u16, 401), refused.status);
+}
+
+const builtin = @import("builtin");
+const mainthread = @import("mainthread");
+const git = @import("../host/git.zig");
+const jobs = @import("../host/jobs.zig");
+
+fn flush() void {
+    const F = struct {
+        var done: std.atomic.Value(bool) = .init(false);
+        fn mark(_: ?*anyopaque) callconv(.c) void {
+            done.store(true, .release);
+        }
+    };
+    F.done.store(false, .release);
+    if (!mainthread.post(null, F.mark)) return;
+    mainthread.runUntil(&F.done);
+}
+
+fn settle() void {
+    for (0..3) |_| {
+        jobs.drain(std.testing.io, 20);
+        flush();
+    }
+}
+
+fn sh(cwd: []const u8, args: []const []const u8) !void {
+    switch (git.run(std.testing.allocator, std.testing.io, cwd, args)) {
+        .ok => |x| std.testing.allocator.free(x),
+        .err => |e| {
+            std.testing.allocator.free(e);
+            return error.Git;
+        },
+    }
+}
+
+fn newTask(a: *App, id: u32, parent: u64, title: []const u8, after: []const u32) !*orchestra.Task {
+    const gpa = std.testing.allocator;
+    const t = try gpa.create(orchestra.Task);
+    t.* = .{ .id = id, .parent = parent, .agent = try gpa.dupe(u8, "none"), .title = try gpa.dupe(u8, title), .prompt = try gpa.dupe(u8, title), .depth = 1, .after = try gpa.dupe(u32, after) };
+    try a.tasks.append(gpa, t);
+    a.next_task = id + 1;
+    return t;
+}
+
+test "a task works in a worktree of its own; what it changed is counted, the next starts from it, and it merges" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "repo");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const repo = try std.fs.path.join(gpa, &.{ base, "repo" });
+    defer gpa.free(repo);
+    sh(repo, &.{ "init", "-q", "-b", "main" }) catch return error.SkipZigTest; // no git
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/a.txt", .data = "a\n" });
+    try sh(repo, &.{ "add", "-A" });
+    try sh(repo, &.{ "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", "first" });
+
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.data.mute = true;
+    const ws = a.workspaces.items[0];
+    gpa.free(ws.path);
+    ws.path = try gpa.dupe(u8, repo);
+    const lead = state.Session.create(gpa, a.newKey(), "none");
+    lead.lead = true;
+    lead.token = try gpa.dupe(u8, "0123456789abcdef");
+    try ws.sessions.append(gpa, lead);
+
+    const t1 = try newTask(a, 1, lead.key, "Add b", &.{});
+    const t2 = try newTask(a, 2, lead.key, "Add c", &.{1});
+    orchestra.pump(a);
+    try std.testing.expectEqual(orchestra.Task.Status.queued, t2.status);
+    settle();
+    try std.testing.expectEqual(orchestra.Task.Status.running, t1.status);
+    const wt = t1.worktree orelse return error.NoWorktree;
+    try std.testing.expectEqualStrings("relay/t1-add-b", t1.branch.?);
+    const child = a.byKey(t1.child).?;
+    try std.testing.expectEqualStrings(wt, child.cwd.?);
+    try std.testing.expect(std.mem.indexOf(u8, child.queue.items[0].text, "relay/t1-add-b") != null);
+
+    // It writes a file, and ends.
+    const b_path = try std.fs.path.join(gpa, &.{ wt, "b.txt" });
+    defer gpa.free(b_path);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = b_path, .data = "b\nb\n" });
+    // (No agent here took its prompt.)
+    for (child.queue.items) |q| q.deinit(gpa);
+    child.queue.clearRetainingCapacity();
+    orchestra.turnEnded(a, child, .done);
+    try std.testing.expect(!t1.finished());
+    settle();
+    try std.testing.expect(t1.finished());
+    try std.testing.expectEqual(orchestra.Task.Status.done, t1.status);
+    try std.testing.expect(std.mem.startsWith(u8, t1.stat, "1 file, +2 −0"));
+    try std.testing.expect(std.mem.indexOf(u8, t1.stat, "b.txt") != null);
+
+    // The task after it starts from its branch: b.txt is there.
+    settle();
+    try std.testing.expectEqual(orchestra.Task.Status.running, t2.status);
+    const b2 = try std.fs.path.join(gpa, &.{ t2.worktree.?, "b.txt" });
+    defer gpa.free(b2);
+    try std.Io.Dir.cwd().access(io, b2, .{});
+
+    var srv: relay.Server = undefined;
+    srv.io = io;
+    const waited = try ask(a, &srv, "0123456789abcdef", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"wait\",\"arguments\":{\"task_ids\":[\"t1\"]}}}");
+    defer gpa.free(waited.reply);
+    try std.testing.expect(std.mem.indexOf(u8, waited.reply, "on branch relay/t1-add-b") != null);
+    try std.testing.expect(std.mem.indexOf(u8, waited.reply, "merge_task") != null);
+
+    // Merged into the folder: the file is there, the worktree gone.
+    const body = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"merge_task\",\"arguments\":{\"task_id\":\"t1\"}}}";
+    var call: relay.Call = .{ .gpa = gpa, .token = try gpa.dupe(u8, "0123456789abcdef"), .body = try gpa.dupe(u8, body), .server = &srv };
+    defer gpa.free(call.token);
+    defer gpa.free(call.body);
+    call.asked = 1;
+    orchestra.handle(a, &call);
+    try std.testing.expect(call.again);
+    settle();
+    call.again = false;
+    call.asked = 2;
+    orchestra.handle(a, &call);
+    defer gpa.free(call.reply);
+    try std.testing.expect(std.mem.indexOf(u8, call.reply, "Merged into the folder") != null);
+    try std.testing.expectEqual(orchestra.Task.Landed.merged, t1.landed);
+    try tmp.dir.access(io, "repo/b.txt", .{});
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, wt, .{}));
+
+    // Kept for the next run.
+    try std.testing.expectEqual(@as(usize, 2), a.store.data.tasks.len);
+    try std.testing.expectEqualStrings("merged", a.store.data.tasks[0].landed);
+
+    // The other is stopped and thrown away.
+    orchestra.stop(a, t2);
+    settle();
+    try std.testing.expect(orchestra.finish(a, t2, true));
+    settle();
+    try std.testing.expectEqual(orchestra.Task.Landed.discarded, t2.landed);
+}
+
+test "git's numstat in words" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const s = orchestra.summarize(arena.allocator(), "10\t2\tsrc/a.zig\n-\t-\timg.png\n3\t0\tREADME.md\n");
+    try std.testing.expectEqualStrings("3 files, +13 −2\n  src/a.zig +10 −2\n  img.png (binary)\n  README.md +3 −0", s);
+    try std.testing.expectEqualStrings("", orchestra.summarize(arena.allocator(), ""));
 }

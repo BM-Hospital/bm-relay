@@ -26,6 +26,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     shortcuts(a, c);
     if (a.anyRunning()) c.frameIn(1);
     turns.tick(a);
+    @import("../app/orchestra.zig").tick(a);
 
     const root = ui.div(c).sizeFull().bg(t.background_200);
     defer root.end();

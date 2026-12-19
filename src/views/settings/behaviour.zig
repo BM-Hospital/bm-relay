@@ -44,6 +44,33 @@ fn general(a: *App, c: *ui.Context) void {
     {
         const r = rows.row(c);
         defer r.end();
+        rows.rowText(c, "Let tasks in a worktree run without asking", "A task a lead hands out works on a git branch of its own; its edits and commands go ahead there");
+        if (comp.switchOn(c, a.store.data.task_auto_allow)) {
+            a.store.data.task_auto_allow = !a.store.data.task_auto_allow;
+            a.store.save();
+        }
+    }
+    rows.sep(c, 16);
+    {
+        const r = rows.row(c);
+        defer r.end();
+        rows.rowText(c, "Most a task may take", "A task still working then is stopped, and its lead told");
+        const m = a.store.data.task_minutes;
+        if (comp.outlineButton(c, if (m == 0) "No limit" else c.print("{d} minutes", .{m}), null)) {
+            a.store.data.task_minutes = switch (m) {
+                15 => 30,
+                30 => 60,
+                60 => 120,
+                120 => 0,
+                else => 15,
+            };
+            a.store.save();
+        }
+    }
+    rows.sep(c, 16);
+    {
+        const r = rows.row(c);
+        defer r.end();
         rows.rowText(c, "Agent, model, mode and thinking", "Each agent's own, for new sessions");
         if (comp.outlineButton(c, "Models…", null)) settings.openAt(a, .models);
     }

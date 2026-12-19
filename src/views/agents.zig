@@ -335,6 +335,10 @@ fn relayWatched(a: *App, c: *ui.Context, s: *Session, task: *orchestra.Task) voi
     };
     // Its log, built only while it is watched here.
     const n = ch.thread.turns.items.len;
+    if (n == 0 and task.finished()) {
+        report(c, task, task.report);
+        return branchBox(a, c, task);
+    }
     if (n == 0) {
         const e = ui.div(c).row().wFull().h(30).gap(10).itemsCenter().pl(4);
         defer e.end();
@@ -356,14 +360,55 @@ fn relayWatched(a: *App, c: *ui.Context, s: *Session, task: *orchestra.Task) voi
         }
         r.end();
     }
-    const text = std.mem.trim(u8, if (task.report.len > 0) task.report else turn.answer(c.alloc()), " \r\n\t");
-    if (text.len > 0 and task.finished()) {
-        ui.div(c).wFull().h(12).end();
-        const r = ui.div(c).column().wFull().px(14).py(12).gap(6).rounded(10).bg(t.background_200).border(t.alpha_200);
-        defer r.end();
-        ui.text(c, if (task.status == .failed) "Why it failed" else "Report", .{ .size = 11, .weight = .medium, .color = t.gray_700 });
-        _ = ui.markdown(c, text, .{ .size = 13 });
+    if (task.finished()) report(c, task, if (task.report.len > 0) task.report else turn.answer(c.alloc()));
+    branchBox(a, c, task);
+}
+
+fn report(c: *ui.Context, task: *const orchestra.Task, raw: []const u8) void {
+    const text = std.mem.trim(u8, raw, " \r\n\t");
+    if (text.len == 0) return;
+    ui.div(c).wFull().h(12).end();
+    const r = ui.div(c).column().wFull().px(14).py(12).gap(6).rounded(10).bg(t.background_200).border(t.alpha_200);
+    defer r.end();
+    ui.text(c, if (task.status == .failed) "Why it failed" else "Report", .{ .size = 11, .weight = .medium, .color = t.gray_700 });
+    _ = ui.markdown(c, text, .{ .size = 13 });
+}
+
+/// A task's branch: what changed there, and Merge or Discard while it is
+/// its own.
+fn branchBox(a: *App, c: *ui.Context, task: *orchestra.Task) void {
+    const br = task.branch orelse return;
+    if (!task.finished() and task.phase != .merging) return;
+    ui.div(c).wFull().h(12).end();
+    const r = ui.div(c).column().wFull().px(14).py(12).gap(8).rounded(10).bg(t.background_200).border(t.alpha_200);
+    defer r.end();
+    {
+        const h = ui.div(c).row().wFull().gap(8).itemsCenter();
+        defer h.end();
+        comp.icon(c, "branch", .{ .size = 12, .color = t.gray_700 });
+        {
+            const n = ui.div(c).grow().w(0).clip();
+            defer n.end();
+            ui.text(c, br, .{ .size = 12, .mono = true, .color = t.gray_900 });
+        }
+        switch (task.landed) {
+            .merged => ui.text(c, "Merged", .{ .size = 12, .weight = .medium, .color = t.green_900 }),
+            .discarded => ui.text(c, "Thrown away", .{ .size = 12, .color = t.gray_700 }),
+            .none => if (task.phase == .merging) {
+                comp.spinnerIn(c, 12, t.gray_700);
+            } else {
+                if (task.stat.len > 0 and comp.outlineButton(c, "Merge", null)) _ = orchestra.finish(a, task, false);
+                if (comp.textButton(c, "Discard")) _ = orchestra.finish(a, task, true);
+            },
+        }
     }
+    if (task.stat.len > 0) {
+        const b = ui.div(c).wFull().maxH(180).clip();
+        c.node(b.index).style.selectable = true;
+        ui.text(c, task.stat, .{ .size = 12, .mono = true, .color = t.gray_900, .wrap = true, .leading = 1.4 });
+        b.end();
+    } else ui.text(c, "It changed no files.", .{ .size = 12, .color = t.gray_700 });
+    if (task.merge_err.len > 0) ui.text(c, c.print("Not merged: {s}", .{task.merge_err}), .{ .size = 12, .color = t.red_900, .wrap = true });
 }
 
 pub fn taskLook(task: *const orchestra.Task, child: ?*const Session) Look {

@@ -161,7 +161,12 @@ fn taskRow(a: *App, c: *ui.Context, task: *orchestra.Task) void {
         const words = switch (task.status) {
             .running => if (std.mem.eql(u8, lk.label, "Waiting for you")) "waits for you to allow a step" else c.print("is {s}", .{orchestra.activity(a, c.alloc(), task)}),
             .queued => "waits for a free slot",
-            .done => c.print("finished {s} · {s}", .{ task.title, transcript.duration(&buf, task.ended - task.started) }),
+            .done => if (task.stat.len > 0 and task.landed == .none)
+                c.print("finished {s} · {s} · {s}", .{ task.title, transcript.duration(&buf, task.ended - task.started), orchestra.statLine(task) })
+            else if (task.landed == .merged)
+                c.print("finished {s} · merged", .{task.title})
+            else
+                c.print("finished {s} · {s}", .{ task.title, transcript.duration(&buf, task.ended - task.started) }),
             .failed => c.print("failed: {s}", .{firstOf(task.report)}),
             .stopped => "was stopped",
         };
@@ -176,6 +181,19 @@ fn taskRow(a: *App, c: *ui.Context, task: *orchestra.Task) void {
             return sessions.select(a, ch);
         }
     }
+    if (task.open() and task.stat.len > 0) {
+        const m = ui.div(c).row().h(22).px(8).gap(4).itemsCenter().rounded(6).border(t.line).hover(t.alpha_200).control();
+        comp.icon(c, "merge", .{ .size = 11, .color = t.gray_1000 });
+        ui.text(c, "Merge", .{ .size = 12, .color = t.gray_1000 });
+        m.end();
+        ui.tooltip(c, m.interaction(), c.print("Merge {s} into this folder", .{task.branch.?}));
+        if (comp.press(m)) {
+            row.end();
+            _ = orchestra.finish(a, task, false);
+            return;
+        }
+    }
+    if (task.phase == .merging) comp.spinnerIn(c, 12, t.gray_700);
     if (!task.finished()) {
         const x = ui.div(c).row().h(22).px(8).gap(4).itemsCenter().rounded(6).border(t.line).hover(t.alpha_200).control();
         comp.icon(c, "square", .{ .size = 10, .color = t.gray_1000 });
