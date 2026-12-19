@@ -338,7 +338,7 @@ pub fn switchSide(a: *App, side: state.Side) void {
         if (newest == null or s.updated > newest.?.updated) newest = s;
     }
     if (newest) |s| return select(a, s);
-    if (side == .chat) newSessionIn(a, ws) else @import("../views/bots.zig").open(a);
+    if (side == .chat) newSessionIn(a, ws) else newLeadIn(a, ws);
 }
 
 /// A new session on agent `agent_id`, as bot `bot_id` when given, in its

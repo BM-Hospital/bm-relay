@@ -32,10 +32,10 @@ pub fn draw(a: *App, c: *ui.Context) void {
     const col = ui.div(c).column().wFull().itemsCenter().gap(28).px(40).pt(120).pb(40);
     defer col.end();
     const w = a.workspace() orelse return firstRun(a, c);
-    if (a.side == .super) {
-        hero(c, c.print("What should the agents build in {s}?", .{w.name}));
-        ui.text(c, "A lead session hands tasks to Codex, Gemini, opencode and your bots, side by side, and gathers their reports.", .{ .size = 14, .color = t.gray_700 });
-    } else hero(c, c.print("What should we build in {s}?", .{w.name}));
+    if (a.side == .super)
+        hero(c, c.print("What should the agents build in {s}?", .{w.name}), "A lead session hands tasks to Codex, Gemini, opencode and your bots, side by side, and gathers their reports.")
+    else
+        hero(c, c.print("What should we build in {s}?", .{w.name}), null);
     {
         const box = ui.div(c).column().wFull().maxW(680).gap(10);
         defer box.end();
@@ -59,11 +59,17 @@ pub fn draw(a: *App, c: *ui.Context) void {
     lists(a, c, w, archived.items);
 }
 
-fn hero(c: *ui.Context, title: []const u8) void {
+/// The logo, the question, and under it what the page is for: close to
+/// the question, so the room above the composer (where the snow drifts)
+/// stays clear.
+fn hero(c: *ui.Context, title: []const u8, about: ?[]const u8) void {
     const col = ui.div(c).column().itemsCenter().gap(18);
     defer col.end();
     k.logo(c, 64);
+    const words = ui.div(c).column().itemsCenter().gap(10);
+    defer words.end();
     ui.text(c, title, .{ .size = 28, .weight = .medium });
+    if (about) |x| ui.text(c, x, .{ .size = 14, .color = t.gray_700 });
 }
 
 /// A small square around a mark, so rows line up.
@@ -335,7 +341,7 @@ fn approvalCard(a: *App, c: *ui.Context, w: *Workspace, s: *Session, p: *state.P
 // The first run: no folder yet.
 
 fn firstRun(a: *App, c: *ui.Context) void {
-    hero(c, "Welcome to BM Relay");
+    hero(c, "Welcome to BM Relay", null);
     ui.text(c, "A desktop app for coding agents that speak ACP: Claude Code, Codex, Gemini CLI, OpenCode, pi and fx.", .{ .size = 13, .color = t.gray_900 });
     const card = ui.div(c).column().wFull().maxW(520).rounded(14).bg(t.gray_100).border(t.alpha_300);
     defer card.end();
