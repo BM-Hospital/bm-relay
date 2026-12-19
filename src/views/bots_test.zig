@@ -7,6 +7,16 @@ const ct = @import("changes_test.zig");
 const bots = @import("bots.zig");
 const agent = @import("../app/agent.zig");
 
+/// The system's app: the window reads only whether it shows dark (Windows).
+var system: @import("myzig").App = undefined;
+
+fn makeApp(gpa: std.mem.Allocator, env: *std.process.Environ.Map) !*App {
+    const a = try ct.makeApp(gpa, env);
+    if (@hasField(@import("myzig").App, "dark")) system.dark = true;
+    a.app = &system;
+    return a;
+}
+
 const AView = struct {
     a: *App,
     fn view(h: *AView, c: *ui.Context) void {
@@ -29,7 +39,7 @@ test "the Agents page says which agents are here, and a bot is made and told its
     defer gpa.free(dir);
     try env.put("PATH", dir);
     try env.put("HOME", dir);
-    const a = try ct.makeApp(gpa, &env);
+    const a = try makeApp(gpa, &env);
     defer ct.freeApp(a);
     a.store.data.mute = true;
     var h: AView = .{ .a = a };
@@ -80,7 +90,7 @@ test "the sidebar's Chat tab lists chats as before; Super Agent, leads and their
     const gpa = std.testing.allocator;
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
-    const a = try ct.makeApp(gpa, &env);
+    const a = try makeApp(gpa, &env);
     defer ct.freeApp(a);
     a.store.data.mute = true;
     const w = a.workspaces.items[0];
@@ -122,7 +132,7 @@ test "a task's approval is answered in its lead's session" {
     const gpa = std.testing.allocator;
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
-    const a = try ct.makeApp(gpa, &env);
+    const a = try makeApp(gpa, &env);
     defer ct.freeApp(a);
     a.store.data.mute = true;
     const w = a.workspaces.items[0];
