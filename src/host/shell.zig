@@ -14,21 +14,37 @@ pub const Result = struct {
     ms: i64 = 0,
 };
 
+const windows = @import("builtin").os.tag == .windows;
+/// The variable the command is in, for cmd.exe.
+const var_name = "BM_RELAY_CMD";
+
 /// How much of the end of what it printed is kept.
 pub const tail_max = 3000;
 
 /// Runs `command` in `cwd`, for at most `seconds`; what it prints is in
 /// `ar`.
 pub fn run(ar: std.mem.Allocator, io: Io, cwd: []const u8, command: []const u8, env: ?*const std.process.Environ.Map, seconds: i64) Result {
-    const argv: []const []const u8 = if (@import("builtin").os.tag == .windows)
-        &.{ "cmd.exe", "/d", "/s", "/c", command }
+    // Windows quotes each word of a command line its own way (a quote in
+    // one becomes \"), which cmd.exe does not read: the command goes to it
+    // in a variable, which it puts in the line as it is before reading it.
+    var vars: ?std.process.Environ.Map = null;
+    if (windows) if (env) |e| {
+        vars = e.clone(ar) catch null;
+        if (vars) |*m| m.put(var_name, command) catch {
+            vars = null;
+        };
+    };
+    const argv: []const []const u8 = if (!windows)
+        &.{ "/bin/sh", "-c", command }
+    else if (vars != null)
+        &.{ "cmd.exe", "/d", "/s", "/c", "%" ++ var_name ++ "%" }
     else
-        &.{ "/bin/sh", "-c", command };
+        &.{ "cmd.exe", "/d", "/s", "/c", command };
     const t0 = Io.Clock.awake.now(io);
     const r = std.process.run(ar, io, .{
         .argv = argv,
         .cwd = .{ .path = cwd },
-        .environ_map = env,
+        .environ_map = if (vars) |*m| m else env,
         .stdout_limit = .limited(16 << 20),
         .stderr_limit = .limited(16 << 20),
         .create_no_window = true,
@@ -82,4 +98,32 @@ test "a command's verdict, and the end of what it printed" {
     try std.testing.expect(std.mem.startsWith(u8, verdict(ar, bad), "failed (exit 3) in "));
     const slow = run(ar, io, ".", "sleep 5", null, 1);
     try std.testing.expect(slow.timed_out and !slow.ok);
+}
+
+test "commands that go wrong: missing, hung with a child, very talkative, nowhere to run, waiting for input" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const io = std.testing.io;
+    const missing = run(ar, io, ".", "no-such-command-here", null, 10);
+    try std.testing.expect(!missing.ok);
+    try std.testing.expectEqual(@as(?u8, 127), missing.code);
+    // The shell waits on a child: the limit still holds.
+    const hung = run(ar, io, ".", "sleep 4; echo late", null, 1);
+    try std.testing.expect(hung.timed_out);
+    try std.testing.expect(hung.ms < 2500);
+    try std.testing.expectEqualStrings("timed out after 1s", verdict(ar, hung));
+    // Only the end of a long output is kept.
+    const talk = run(ar, io, ".", "i=0; while [ $i -lt 3000 ]; do echo line $i; i=$((i+1)); done; echo last", null, 20);
+    try std.testing.expect(talk.ok);
+    try std.testing.expect(talk.out.len <= tail_max);
+    try std.testing.expect(std.mem.endsWith(u8, talk.out, "line 2999\nlast"));
+    const nowhere = run(ar, io, "/no/such/folder/at/all", "true", null, 10);
+    try std.testing.expect(!nowhere.ok and !nowhere.timed_out);
+    try std.testing.expect(std.mem.startsWith(u8, nowhere.out, "It could not run: "));
+    // Nothing to read: a prompt gets the end of its input, not a wait.
+    const asks = run(ar, io, ".", "read x; echo got:$x", null, 5);
+    try std.testing.expect(!asks.timed_out);
+    try std.testing.expectEqualStrings("got:", asks.out);
 }

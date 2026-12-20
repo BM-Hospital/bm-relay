@@ -322,6 +322,95 @@ test "a folder's setup runs in a task's worktree, and its check once the task is
     try std.testing.expectEqualStrings(t2.check, a.store.data.tasks[1].check);
 }
 
+test "setup and check: a setup that fails, a task stopped, one in the folder itself, one sent back, and what the lead reads" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "repo");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const repo = try std.fs.path.join(gpa, &.{ base, "repo" });
+    defer gpa.free(repo);
+    sh(repo, &.{ "init", "-q", "-b", "main" }) catch return error.SkipZigTest; // no git
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/a.txt", .data = "a\n" });
+    try sh(repo, &.{ "add", "-A" });
+    try sh(repo, &.{ "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", "first" });
+
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.data.mute = true;
+    const ws = a.workspaces.items[0];
+    gpa.free(ws.path);
+    ws.path = try gpa.dupe(u8, repo);
+    // The check passes once fixed.txt is there, and says what is missing.
+    a.store.setFolderTask(.{ .path = repo, .setup = "echo 'npm ERR! missing lockfile'; exit 1", .check = "test -f fixed.txt || { echo 'FAIL: fixed.txt missing'; exit 1; }" });
+    const lead = state.Session.create(gpa, a.newKey(), "none");
+    lead.lead = true;
+    lead.token = try gpa.dupe(u8, "0123456789abcdef");
+    try ws.sessions.append(gpa, lead);
+
+    const t1 = try newTask(a, 1, lead.key, "Fix", &.{});
+    const t2 = try newTask(a, 2, lead.key, "Stopped", &.{});
+    const t3 = try newTask(a, 3, lead.key, "In place", &.{});
+    t3.isolate = false;
+    orchestra.pump(a);
+    settle();
+
+    // A setup that fails: the task works all the same, told why.
+    try std.testing.expectEqual(orchestra.Task.Status.running, t1.status);
+    try std.testing.expect(std.mem.indexOf(u8, t1.setup, "failed (exit 1)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, t1.note, "npm ERR! missing lockfile") != null);
+    const brief = a.byKey(t1.child).?.queue.items[0].text;
+    try std.testing.expect(std.mem.indexOf(u8, brief, "npm ERR! missing lockfile") != null);
+    try std.testing.expect(std.mem.indexOf(u8, brief, "Its setup ran before you") == null);
+    // In the folder itself: no setup, no check.
+    try std.testing.expectEqualStrings("", t3.setup);
+    try std.testing.expect(std.mem.indexOf(u8, a.byKey(t3.child).?.queue.items[0].text, "is run there") == null);
+
+    // Stopped: committed, not checked.
+    orchestra.stop(a, t2);
+    settle();
+    try std.testing.expect(t2.finished());
+    try std.testing.expectEqualStrings("", t2.check);
+    try std.testing.expectEqual(@as(?bool, null), t2.check_ok);
+
+    // Done without the fix: the check fails, and the lead reads why.
+    try writeAndEnd(a, t1, "half.txt");
+    try std.testing.expectEqual(@as(?bool, false), t1.check_ok);
+    var srv: relay.Server = undefined;
+    srv.io = io;
+    const waited = try ask(a, &srv, "0123456789abcdef", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"wait\",\"arguments\":{\"task_ids\":[\"t1\"]}}}");
+    defer gpa.free(waited.reply);
+    try std.testing.expect(std.mem.indexOf(u8, waited.reply, "Check `test -f fixed.txt") != null);
+    try std.testing.expect(std.mem.indexOf(u8, waited.reply, "failed (exit 1)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, waited.reply, "FAIL: fixed.txt missing") != null);
+
+    // Sent back: the old verdict goes, and the new one comes once it is done.
+    const sent = try ask(a, &srv, "0123456789abcdef", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"message\",\"arguments\":{\"task_id\":\"t1\",\"text\":\"Add fixed.txt\"}}}");
+    defer gpa.free(sent.reply);
+    try std.testing.expect(std.mem.indexOf(u8, sent.reply, "Sent to t1") != null);
+    try std.testing.expectEqual(orchestra.Task.Status.running, t1.status);
+    try std.testing.expectEqual(@as(?bool, null), t1.check_ok);
+    try std.testing.expectEqualStrings("", t1.check_out);
+    const child = a.byKey(t1.child).?;
+    for (child.queue.items) |q| q.deinit(gpa);
+    child.queue.clearRetainingCapacity();
+    const fixed = try std.fs.path.join(gpa, &.{ t1.worktree.?, "fixed.txt" });
+    defer gpa.free(fixed);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = fixed, .data = "ok\n" });
+    orchestra.turnEnded(a, child, .done);
+    // While it settles, the lead reads that its check runs.
+    try std.testing.expect(std.mem.indexOf(u8, orchestra.activity(a, std.testing.allocator, t1), "running its check") != null);
+    settle();
+    try std.testing.expectEqual(@as(?bool, true), t1.check_ok);
+    try std.testing.expect(std.mem.startsWith(u8, t1.stat, "2 files"));
+}
+
 test "git's numstat in words" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

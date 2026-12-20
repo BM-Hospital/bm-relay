@@ -172,8 +172,13 @@ fn taskRow(a: *App, c: *ui.Context, task: *orchestra.Task) void {
         };
         ui.text(c, words, .{ .size = 13, .color = if (task.status == .failed) t.red_900 else t.gray_700 });
     }
-    if (task.check_ok) |ok| if (task.finished())
-        ui.text(c, if (ok) "check passed" else "check failed", .{ .size = 12, .weight = .medium, .color = if (ok) t.green_900 else t.red_900 });
+    if (task.check_ok) |ok| if (task.finished()) {
+        const col = if (ok) t.green_900 else t.red_900;
+        const m = ui.div(c).row().gap(3).itemsCenter();
+        defer m.end();
+        comp.icon(c, if (ok) "check" else "x", .{ .size = 11, .color = col });
+        ui.text(c, "check", .{ .size = 12, .weight = .medium, .color = col });
+    };
     if (child) |ch| {
         const o = ui.div(c).row().h(22).px(8).itemsCenter().rounded(6).border(t.line).hover(t.alpha_200).control().opacity(if (hot) 1 else 0);
         ui.text(c, "Open", .{ .size = 12, .color = t.gray_1000 });

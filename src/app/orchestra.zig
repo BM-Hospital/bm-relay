@@ -78,6 +78,8 @@ pub const Task = struct {
     check: []u8 = &.{},
     check_ok: ?bool = null,
     check_out: []u8 = &.{},
+    /// Its folder's setup or check is to run in the phase it is in.
+    runs_cmd: bool = false,
 
     pub const Status = enum { queued, running, done, failed, stopped };
     pub const Phase = enum { none, preparing, settling, merging };
@@ -569,6 +571,10 @@ fn message(a: *App, ar: std.mem.Allocator, s: *Session, args: ?Value) Said {
     t.status = .running;
     t.started = a.now();
     t.ended = 0;
+    // Checked again once it is done.
+    setText(a.gpa, &t.check, "");
+    setText(a.gpa, &t.check_out, "");
+    t.check_ok = null;
     child.queue.append(a.gpa, .{ .text = a.gpa.dupe(u8, text) catch return .{ .err = "Out of memory" }, .images = &.{} }) catch return .{ .err = "Out of memory" };
     if (child.conn == null) {
         if (a.workspaceOf(child)) |ws| agent.connect(a, child, ws, .load);
@@ -785,8 +791,8 @@ pub fn tick(a: *App) void {
 /// What task `t` does now, in a few words: "editing src/auth.zig".
 pub fn activity(a: *App, ar: std.mem.Allocator, t: *const Task) []const u8 {
     switch (t.phase) {
-        .preparing => return "making its worktree",
-        .settling => return "committing what it changed",
+        .preparing => return if (t.runs_cmd) "making its worktree and running its setup" else "making its worktree",
+        .settling => return if (t.runs_cmd) "committing what it changed and running its check" else "committing what it changed",
         .merging => return "merging",
         .none => {},
     }
@@ -888,6 +894,7 @@ fn prepare(a: *App, t: *Task, folder: []const u8) void {
     std.mem.reverse([]const u8, others.items);
     j.also = others.items;
     t.phase = .preparing;
+    t.runs_cmd = j.setup.len > 0;
     jobs.spawn(Prepare, j, prepareWork, prepareDone);
 }
 
@@ -1040,6 +1047,7 @@ fn settle(a: *App, t: *Task) void {
         j.cwd = ar.dupe(u8, if (child) |ch| ch.cwd orelse j.dir else j.dir) catch j.dir;
     };
     t.phase = .settling;
+    t.runs_cmd = j.check.len > 0;
     jobs.spawn(Settle, j, settleWork, settleDone);
 }
 
