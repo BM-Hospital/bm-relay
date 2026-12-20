@@ -12,6 +12,7 @@ pub fn draw(a: *App, c: *ui.Context) void {
     rows.pageTitle(c, "Behaviour", "How new sessions start, and what they may do without asking.");
     general(a, c);
     instructions(a, c);
+    tasks(a, c);
     allowed(a, c);
 }
 
@@ -99,6 +100,37 @@ fn instructions(a: *App, c: *ui.Context) void {
         }
     }
     rows.footnote(c, "Added to every new session, after the agent's own instructions. fx takes them as its system prompt; Claude Code appends them to its own.");
+}
+
+/// What the open folder's tasks run in their worktrees.
+fn tasks(a: *App, c: *ui.Context) void {
+    const ws = a.workspace() orelse return;
+    const s = &a.settings;
+    if (s.task_folder == null or !std.mem.eql(u8, s.task_folder.?, ws.path)) {
+        if (s.task_folder) |x| a.gpa.free(x);
+        s.task_folder = a.gpa.dupe(u8, ws.path) catch null;
+        const f = a.store.folderTask(ws.path);
+        s.task_setup.set(f.setup);
+        s.task_check.set(f.check);
+    }
+    const g = ui.div(c).column().wFull().gap(10);
+    defer g.end();
+    rows.sectionTitle(c, c.print("Tasks in {s}", .{std.fs.path.basename(ws.path)}));
+    const card = ui.div(c).column().wFull().gap(12).p(16).rounded(12).bg(t.gray_100).border(t.alpha_300);
+    {
+        defer card.end();
+        const a1 = rows.field(c, "Setup, once a task's worktree is made", &s.task_setup, "npm ci");
+        const a2 = rows.field(c, "Check, once a task is done", &s.task_check, "npm test");
+        if (a1.changed or a2.changed) {
+            a.store.setFolderTask(.{
+                .path = ws.path,
+                .setup = std.mem.trim(u8, s.task_setup.text(), " \t"),
+                .check = std.mem.trim(u8, s.task_check.text(), " \t"),
+            });
+            a.store.save();
+        }
+    }
+    rows.footnote(c, "Run in the worktree of each task a lead hands out in this folder. The setup gets it ready (a new worktree has no installed packages); the check's result goes back to the lead with the task's report, and the task is told it will be run.");
 }
 
 fn allowed(a: *App, c: *ui.Context) void {

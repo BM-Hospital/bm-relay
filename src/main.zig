@@ -165,6 +165,7 @@ test {
     _ = @import("model/transcript.zig");
     _ = @import("model/tools.zig");
     _ = @import("host/git.zig");
+    _ = @import("host/shell.zig");
     _ = @import("host/store.zig");
     _ = @import("host/pickers.zig");
     _ = @import("host/npx.zig");

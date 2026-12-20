@@ -18,6 +18,7 @@ const relay = @import("../host/relay.zig");
 const check = @import("../host/agent_check.zig");
 const json = @import("../acp/json.zig");
 const git = @import("../host/git.zig");
+const shell = @import("../host/shell.zig");
 const jobs = @import("../host/jobs.zig");
 const store_mod = @import("../host/store.zig");
 
@@ -28,6 +29,9 @@ const Value = std.json.Value;
 pub const max_running = 3;
 /// A lead's tasks are 1 deep; theirs 2, and those hand nothing on.
 pub const max_depth = 2;
+/// How long a folder's setup and check may run (s).
+pub const setup_max = 15 * 60;
+pub const check_max = 10 * 60;
 /// How long a `wait` holds before it says how the tasks are doing (s): under
 /// the minute an agent like Codex gives a tool by default.
 pub const wait_default = 45;
@@ -67,6 +71,13 @@ pub const Task = struct {
     landed: Landed = .none,
     /// Why the last merge failed.
     merge_err: []u8 = &.{},
+    /// How its folder's setup went in its worktree: "`npm ci` passed in 2s".
+    setup: []u8 = &.{},
+    /// How its folder's check went once it was done, and the end of what
+    /// the check printed when it did not pass.
+    check: []u8 = &.{},
+    check_ok: ?bool = null,
+    check_out: []u8 = &.{},
 
     pub const Status = enum { queued, running, done, failed, stopped };
     pub const Phase = enum { none, preparing, settling, merging };
@@ -95,6 +106,9 @@ pub const Task = struct {
         gpa.free(t.stat);
         gpa.free(t.note);
         gpa.free(t.merge_err);
+        gpa.free(t.setup);
+        gpa.free(t.check);
+        gpa.free(t.check_out);
         gpa.destroy(t);
     }
 };
@@ -519,6 +533,10 @@ fn statusText(a: *App, ar: std.mem.Allocator, s: *Session, ids: []const Value) [
                 b.print(ar, "\nWhat it changed, on branch {s}:\n{s}\n", .{ br, t.stat }) catch {}
             else
                 b.print(ar, "\nIt changed no files (branch {s}).\n", .{br}) catch {};
+            if (t.check.len > 0) {
+                b.print(ar, "Check {s}.\n", .{t.check}) catch {};
+                if (t.check_ok == false and t.check_out.len > 0) b.print(ar, "It ended:\n```\n{s}\n```\n", .{t.check_out}) catch {};
+            }
             switch (t.landed) {
                 .merged => b.appendSlice(ar, "Merged into the folder.\n") catch {},
                 .discarded => b.appendSlice(ar, "Thrown away.\n") catch {},
@@ -684,6 +702,11 @@ fn briefing(a: *App, t: *const Task, lead_name: []const u8) ?[]u8 {
     b.print(a.gpa, "\n\n(Handed to you by {s}, another agent here.", .{lead_name}) catch return null;
     if (t.branch) |br| b.print(a.gpa, " You work in a git worktree of your own, on branch {s}: change files freely there; what you leave is committed for you as you finish.", .{br}) catch return null;
     if (t.branch != null and t.after.len > 0) b.appendSlice(a.gpa, " It already holds the work of the tasks done before you.") catch return null;
+    if (t.setup.len > 0 and std.mem.indexOf(u8, t.setup, "` passed") != null) b.print(a.gpa, " Its setup ran before you: {s}.", .{t.setup}) catch return null;
+    if (t.branch != null) if (a.byKey(t.parent)) |lead| if (a.workspaceOf(lead)) |ws| {
+        const cmd = std.mem.trim(u8, a.store.folderTask(ws.path).check, " \r\n\t");
+        if (cmd.len > 0) b.print(a.gpa, " When you finish, `{s}` is run there and how it went passed back: make it pass.", .{cmd}) catch return null;
+    };
     if (t.note.len > 0) b.print(a.gpa, " Note: {s}.", .{std.mem.trimEnd(u8, t.note, ".")}) catch return null;
     b.appendSlice(a.gpa, " End with a short report of what you did and found: it is passed back.)") catch return null;
     return b.toOwnedSlice(a.gpa) catch null;
@@ -835,6 +858,9 @@ const Prepare = struct {
     not_git: bool = false,
     /// Branches of `also` that would not merge cleanly.
     clash: []const u8 = "",
+    /// The folder's setup, run in the worktree once made, and how it went.
+    setup: []const u8 = "",
+    setup_res: ?shell.Result = null,
     err: ?[]const u8 = null,
     cwd: []const u8 = "",
     sha: []const u8 = "",
@@ -846,6 +872,7 @@ fn prepare(a: *App, t: *Task, folder: []const u8) void {
     a.io.random(&j.rand);
     const ar = j.arena.allocator();
     j.folder = ar.dupe(u8, folder) catch "";
+    j.setup = ar.dupe(u8, std.mem.trim(u8, a.store.folderTask(folder).setup, " \r\n\t")) catch "";
     const name = std.fmt.allocPrint(ar, "{s}-t{d}-{x}", .{ std.fs.path.basename(folder), t.id, &j.rand }) catch "";
     j.dir = std.fs.path.join(ar, &.{ worktreeRoot(a, ar, folder), name }) catch "";
     const sl = slug(ar, t.title);
@@ -930,6 +957,15 @@ fn prepareWork(j: *Prepare) void {
         .ok => |x| j.sha = x,
         .err => {},
     };
+    if (j.setup.len > 0) j.setup_res = shell.run(ar, io, j.cwd, j.setup, j.a.env, setup_max);
+}
+
+/// Adds `text` to what is said of where task `t` works.
+fn addNote(gpa: std.mem.Allocator, t: *Task, text: []const u8) void {
+    if (t.note.len == 0) return setText(gpa, &t.note, text);
+    const both = std.mem.concat(gpa, u8, &.{ t.note, "\n", text }) catch return;
+    gpa.free(t.note);
+    t.note = both;
 }
 
 fn prepareDone(j: *Prepare) void {
@@ -955,9 +991,17 @@ fn prepareDone(j: *Prepare) void {
         t.worktree = a.gpa.dupe(u8, j.dir) catch null;
         t.branch = a.gpa.dupe(u8, j.branch) catch null;
         t.base = a.gpa.dupe(u8, j.sha) catch null;
+        if (j.setup_res) |r| {
+            const ar = j.arena.allocator();
+            setText(a.gpa, &t.setup, std.fmt.allocPrint(ar, "`{s}` {s}", .{ j.setup, shell.verdict(ar, r) }) catch "");
+            if (!r.ok) {
+                const out = r.out[r.out.len -| 1200..];
+                addNote(a.gpa, t, std.fmt.allocPrint(ar, "Its setup {s} did not pass; it ended:\n{s}", .{ t.setup, out }) catch "Its setup did not pass.");
+            }
+        }
         if (j.clash.len > 0) {
             var buf: [700]u8 = undefined;
-            setText(a.gpa, &t.note, std.fmt.bufPrint(&buf, "These branches would not merge cleanly into its worktree, so it works without them: {s}", .{j.clash[0..@min(j.clash.len, 500)]}) catch "Some branches it waited for would not merge cleanly into its worktree.");
+            addNote(a.gpa, t, std.fmt.bufPrint(&buf, "These branches would not merge cleanly into its worktree, so it works without them: {s}", .{j.clash[0..@min(j.clash.len, 500)]}) catch "Some branches it waited for would not merge cleanly into its worktree.");
         }
     }
     // Stopped while its worktree was made: it stays, to be thrown away.
@@ -977,6 +1021,10 @@ const Settle = struct {
     base: []const u8,
     msg: []const u8,
     stat: []const u8 = "",
+    /// The folder's check, run where the task worked once it is committed.
+    check: []const u8 = "",
+    cwd: []const u8 = "",
+    check_res: ?shell.Result = null,
 };
 
 fn settle(a: *App, t: *Task) void {
@@ -986,6 +1034,11 @@ fn settle(a: *App, t: *Task) void {
     j.dir = ar.dupe(u8, t.worktree.?) catch "";
     j.base = ar.dupe(u8, t.base orelse "HEAD") catch "HEAD";
     j.msg = std.fmt.allocPrint(ar, "t{d}: {s}\n\nDone by {s}, handed out in BM Relay.", .{ t.id, t.title, a.agentName(t.agent) }) catch "relay task";
+    if (t.status == .done) if (a.byKey(t.parent)) |lead| if (a.workspaceOf(lead)) |ws| {
+        j.check = ar.dupe(u8, std.mem.trim(u8, a.store.folderTask(ws.path).check, " \r\n\t")) catch "";
+        const child = a.byKey(t.child);
+        j.cwd = ar.dupe(u8, if (child) |ch| ch.cwd orelse j.dir else j.dir) catch j.dir;
+    };
     t.phase = .settling;
     jobs.spawn(Settle, j, settleWork, settleDone);
 }
@@ -1005,9 +1058,12 @@ fn settleWork(j: *Settle) void {
     };
     const nums = switch (git.run(ar, io, j.dir, &.{ "diff", "--numstat", j.base, "HEAD" })) {
         .ok => |x| x,
-        .err => return,
+        .err => "",
     };
     j.stat = summarize(ar, nums);
+    // After the commit: what the check leaves (reports, caches) stays out
+    // of the branch.
+    if (j.check.len > 0) j.check_res = shell.run(ar, io, j.cwd, j.check, j.a.env, check_max);
 }
 
 /// `git diff --numstat` in words: "3 files, +40 −12", then a line a file.
@@ -1050,6 +1106,12 @@ fn settleDone(j: *Settle) void {
     const t = find(a, j.id) orelse return;
     t.phase = .none;
     setText(a.gpa, &t.stat, j.stat);
+    if (j.check_res) |r| {
+        const ar = j.arena.allocator();
+        setText(a.gpa, &t.check, std.fmt.allocPrint(ar, "`{s}` {s}", .{ j.check, shell.verdict(ar, r) }) catch "");
+        t.check_ok = r.ok;
+        setText(a.gpa, &t.check_out, if (r.ok) "" else r.out[r.out.len -| 1500..]);
+    }
     persist(a);
     pump(a);
     a.redraw();
@@ -1166,6 +1228,7 @@ pub fn persist(a: *App) void {
             .base = st.dupe(t.base orelse ""),
             .stat = st.dupe(t.stat),
             .landed = if (t.landed == .none) "" else @tagName(t.landed),
+            .check = st.dupe(t.check),
         };
     }
     st.data.tasks = list;
@@ -1210,6 +1273,8 @@ pub fn restore(a: *App) void {
             .base = dupeOpt(a.gpa, r.base),
             .stat = a.gpa.dupe(u8, r.stat) catch &.{},
             .landed = std.meta.stringToEnum(Task.Landed, r.landed) orelse .none,
+            .check = a.gpa.dupe(u8, r.check) catch &.{},
+            .check_ok = if (r.check.len == 0) null else std.mem.indexOf(u8, r.check, "` passed") != null,
         };
         a.tasks.append(a.gpa, t) catch {
             t.deinit(a.gpa);

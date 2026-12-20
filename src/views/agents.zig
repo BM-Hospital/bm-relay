@@ -436,6 +436,16 @@ fn branchBox(a: *App, c: *ui.Context, task: *orchestra.Task) void {
         ui.text(c, task.stat, .{ .size = 12, .mono = true, .color = t.gray_900, .wrap = true, .leading = 1.4 });
         b.end();
     } else ui.text(c, "It changed no files.", .{ .size = 12, .color = t.gray_700 });
+    if (task.setup.len > 0) ui.text(c, c.print("Setup {s}", .{task.setup}), .{ .size = 12, .color = t.gray_700, .wrap = true });
+    if (task.check.len > 0) {
+        ui.text(c, c.print("Check {s}", .{task.check}), .{ .size = 12, .weight = .medium, .color = if (task.check_ok == true) t.green_900 else t.red_900, .wrap = true });
+        if (task.check_ok == false and task.check_out.len > 0) {
+            const b = ui.div(c).wFull().maxH(180).clip().px(8).py(6).rounded(6).bg(t.background_100);
+            c.node(b.index).style.selectable = true;
+            ui.text(c, task.check_out, .{ .size = 11, .mono = true, .color = t.gray_900, .wrap = true, .leading = 1.4 });
+            b.end();
+        }
+    }
     if (task.merge_err.len > 0) ui.text(c, c.print("Not merged: {s}", .{task.merge_err}), .{ .size = 12, .color = t.red_900, .wrap = true });
 }
 

@@ -267,6 +267,61 @@ test "a task after two others starts with both their branches merged" {
     try std.testing.expect(std.mem.indexOf(u8, t3.stat, "review.txt") != null);
 }
 
+test "a folder's setup runs in a task's worktree, and its check once the task is done" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "repo");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const repo = try std.fs.path.join(gpa, &.{ base, "repo" });
+    defer gpa.free(repo);
+    sh(repo, &.{ "init", "-q", "-b", "main" }) catch return error.SkipZigTest; // no git
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/.gitignore", .data = "node_modules\n" });
+    try sh(repo, &.{ "add", "-A" });
+    try sh(repo, &.{ "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", "first" });
+
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.data.mute = true;
+    const ws = a.workspaces.items[0];
+    gpa.free(ws.path);
+    ws.path = try gpa.dupe(u8, repo);
+    a.store.setFolderTask(.{ .path = repo, .setup = "mkdir -p node_modules && echo x > node_modules/dep", .check = "test -f code.txt && test -f node_modules/dep || { echo 'no code.txt'; exit 2; }" });
+    const lead = state.Session.create(gpa, a.newKey(), "none");
+    lead.lead = true;
+    try ws.sessions.append(gpa, lead);
+
+    const t1 = try newTask(a, 1, lead.key, "Code", &.{});
+    const t2 = try newTask(a, 2, lead.key, "Nothing", &.{});
+    orchestra.pump(a);
+    settle();
+    try std.testing.expect(std.mem.startsWith(u8, t1.setup, "`mkdir -p node_modules && echo x > node_modules/dep` passed in "));
+    const dep = try std.fs.path.join(gpa, &.{ t1.worktree.?, "node_modules", "dep" });
+    defer gpa.free(dep);
+    try std.Io.Dir.cwd().access(io, dep, .{});
+    // The task is told what is run once it is done.
+    try std.testing.expect(std.mem.indexOf(u8, a.byKey(t1.child).?.queue.items[0].text, "is run there") != null);
+
+    try writeAndEnd(a, t1, "code.txt");
+    try std.testing.expectEqual(@as(?bool, true), t1.check_ok);
+    try std.testing.expect(std.mem.indexOf(u8, t1.check, "passed in ") != null);
+    // What the setup made stays off the branch.
+    try std.testing.expect(std.mem.startsWith(u8, t1.stat, "1 file"));
+
+    try writeAndEnd(a, t2, "other.txt");
+    try std.testing.expectEqual(@as(?bool, false), t2.check_ok);
+    try std.testing.expect(std.mem.indexOf(u8, t2.check, "failed (exit 2) in ") != null);
+    try std.testing.expectEqualStrings("no code.txt", t2.check_out);
+    try std.testing.expect(t2.check_out.len > 0);
+    try std.testing.expectEqualStrings(t2.check, a.store.data.tasks[1].check);
+}
+
 test "git's numstat in words" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
