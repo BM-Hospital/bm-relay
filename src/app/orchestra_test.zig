@@ -623,3 +623,13 @@ test "the same failure, but for timings and the order test files ended in" {
     try std.testing.expect(!orchestra.sameBut(ar, " ✓ a.test.ts\nFAIL b", " ✓ a.test.ts\nFAIL c"));
     try std.testing.expect(!orchestra.sameBut(ar, "", ""));
 }
+
+test "a branch's name from a Vietnamese title" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    try std.testing.expectEqualStrings("module-gio-hang-src-cart-ts", orchestra.slug(ar, "Module giỏ hàng src/cart.ts"));
+    try std.testing.expectEqualStrings("sua-loi-dang-nhap", orchestra.slug(ar, "Sửa lỗi ĐĂNG NHẬP!"));
+    try std.testing.expectEqualStrings("fix-login", orchestra.slug(ar, "  Fix login  "));
+    try std.testing.expectEqualStrings("", orchestra.slug(ar, "日本語"));
+}

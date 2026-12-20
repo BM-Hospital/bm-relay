@@ -857,15 +857,40 @@ fn worktreeRoot(a: *App, ar: std.mem.Allocator, folder: []const u8) []const u8 {
     return std.fs.path.join(ar, &.{ up, ".relay-worktrees" }) catch up;
 }
 
-fn slug(ar: std.mem.Allocator, title: []const u8) []const u8 {
+pub fn slug(ar: std.mem.Allocator, title: []const u8) []const u8 {
     var b: std.ArrayList(u8) = .empty;
-    for (title) |ch| {
+    const view = std.unicode.Utf8View.init(title) catch return "";
+    var it = view.iterator();
+    while (it.nextCodepoint()) |c| {
         if (b.items.len >= 32) break;
+        // "Sửa lỗi đăng nhập" is "sua-loi-dang-nhap", not "s-a-l-i-ng-nh-p".
+        const ch: u8 = if (c < 0x80) @intCast(c) else unmarked(c) orelse ' ';
         if (std.ascii.isAlphanumeric(ch)) {
             b.append(ar, std.ascii.toLower(ch)) catch {};
         } else if (b.items.len > 0 and b.items[b.items.len - 1] != '-') b.append(ar, '-') catch {};
     }
     return std.mem.trim(u8, b.items, "-");
+}
+
+/// The plain letter under a Latin one with marks: ấ is a, Đ is d.
+fn unmarked(c: u21) ?u8 {
+    const groups = [_]struct { u8, []const u8 }{
+        .{ 'a', "àáạảãâầấậẩẫăằắặẳẵäåāÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÄÅĀ" },
+        .{ 'e', "èéẹẻẽêềếệểễëēÈÉẸẺẼÊỀẾỆỂỄËĒ" },
+        .{ 'i', "ìíịỉĩïîīÌÍỊỈĨÏÎĪ" },
+        .{ 'o', "òóọỏõôồốộổỗơờớợởỡöøōÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÖØŌ" },
+        .{ 'u', "ùúụủũưừứựửữüûūÙÚỤỦŨƯỪỨỰỬỮÜÛŪ" },
+        .{ 'y', "ỳýỵỷỹÿỲÝỴỶỸŸ" },
+        .{ 'd', "đĐ" },
+        .{ 'c', "çÇ" },
+        .{ 'n', "ñÑ" },
+    };
+    for (groups) |g| {
+        const view = std.unicode.Utf8View.init(g[1]) catch unreachable;
+        var it = view.iterator();
+        while (it.nextCodepoint()) |x| if (x == c) return g[0];
+    }
+    return null;
 }
 
 const Prepare = struct {
