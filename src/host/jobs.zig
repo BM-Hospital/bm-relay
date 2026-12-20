@@ -23,8 +23,11 @@ pub fn spawn(comptime T: type, job: *T, comptime work: fn (*T) void, comptime do
     const W = struct {
         fn thread(j: *T) void {
             work(j);
-            _ = running.fetchSub(1, .release);
+            // Its `done` queued before it counts as finished: one who
+            // drains, then runs the main thread's queue, runs it too, rather
+            // than its coming after (once the app it uses is gone).
             if (!mainthread.post(j, back)) done(j);
+            _ = running.fetchSub(1, .release);
         }
         fn back(ctx: ?*anyopaque) callconv(.c) void {
             done(@ptrCast(@alignCast(ctx.?)));
