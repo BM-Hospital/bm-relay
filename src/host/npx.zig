@@ -227,6 +227,10 @@ pub fn deinit(gpa: std.mem.Allocator) void {
         kept_gpa.free(e.value_ptr.*);
     }
     scripts.deinit(kept_gpa);
+    // Empty again, not undefined: usable should anything ask once more.
+    asked = .empty;
+    stale = .empty;
+    scripts = .empty;
 }
 
 const Job = struct {

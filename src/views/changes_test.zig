@@ -45,8 +45,28 @@ pub fn makeApp(gpa: std.mem.Allocator, env: *std.process.Environ.Map) !*App {
 
 pub fn freeApp(a: *App) void {
     const gpa = a.gpa;
+    // Jobs of this app's still to finish, and to run their ends: else they
+    // land in the next test's, with this app gone.
+    for (0..3) |_| {
+        @import("../host/jobs.zig").drain(std.testing.io, 20);
+        runQueue();
+    }
     a.deinit();
     gpa.destroy(a);
+}
+
+/// Runs what is on the main thread's queue now, when there is one.
+fn runQueue() void {
+    const mainthread = @import("mainthread");
+    const F = struct {
+        var done: std.atomic.Value(bool) = .init(false);
+        fn mark(_: ?*anyopaque) callconv(.c) void {
+            done.store(true, .release);
+        }
+    };
+    F.done.store(false, .release);
+    if (!mainthread.post(null, F.mark)) return;
+    mainthread.runUntil(&F.done);
 }
 
 const sample = [_]git.Change{

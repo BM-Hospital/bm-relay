@@ -126,6 +126,9 @@ pub fn main(init: std.process.Init) !void {
     // The agents' connections are freed as their ends come in.
     @import("acp/rpc.zig").settle(init.io, 1000);
     a.window = null;
+    // A task's setup or check running stops, with what it started: it
+    // would run on after the app, a test run or a server in a worktree.
+    @import("host/shell.zig").stopAll();
     // Git still reading a folder uses the app's memory: let it finish.
     @import("host/jobs.zig").drain(init.io, 5);
     @import("host/npx.zig").deinit(gpa);
