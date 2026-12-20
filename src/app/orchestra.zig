@@ -382,27 +382,46 @@ const Props = struct {
 
 fn listAgents(a: *App, ar: std.mem.Allocator) Said {
     var b: std.ArrayList(u8) = .empty;
+    // Those not installed, or off, can't be handed anything: named once.
+    const agents = a.store.data.agents;
+    const ok = ar.alloc(bool, agents.len) catch return .{ .err = "Out of memory" };
+    var missing: std.ArrayList(u8) = .empty;
     b.appendSlice(ar, "Agents (id: name, state):\n") catch {};
-    for (a.store.data.agents) |ag| {
+    for (agents, ok) |ag, *fine| {
+        fine.* = false;
         if (ag.off) continue;
-        const r = check.check(ar, a.io, a.env, ag.id, ag.command);
-        const word = switch (r) {
+        const word = switch (check.check(ar, a.io, a.env, ag.id, ag.command)) {
             .ready => "ready",
             .found => "installed",
             .sign_in => "installed, not signed in",
-            .missing => "not installed",
+            .missing => {
+                missing.print(ar, "{s}{s}", .{ if (missing.items.len > 0) ", " else "", ag.id }) catch {};
+                continue;
+            },
         };
+        fine.* = true;
         b.print(ar, "- {s}: {s}, {s}\n", .{ ag.id, ag.name, word }) catch {};
     }
-    if (a.store.data.bots.len > 0) {
-        b.appendSlice(ar, "\nBots (id: name, on agent; manner):\n") catch {};
-        for (a.store.data.bots) |bot| {
-            const manner = std.mem.trim(u8, bot.persona, " \r\n\t");
-            const first = manner[0 .. std.mem.indexOfScalar(u8, manner, '\n') orelse manner.len];
-            b.print(ar, "- {s}: {s}, on {s}; {s}\n", .{ bot.id, bot.name, bot.agent, first[0..@min(first.len, 160)] }) catch {};
-        }
+    if (missing.items.len > 0) b.print(ar, "Not installed here, so not to be handed work: {s}.\n", .{missing.items}) catch {};
+    var bots: usize = 0;
+    for (a.store.data.bots) |bot| {
+        const fine = for (agents, ok) |ag, f| {
+            if (std.mem.eql(u8, ag.id, bot.agent)) break f;
+        } else false;
+        if (!fine) continue;
+        if (bots == 0) b.appendSlice(ar, "\nBots (id: name, on agent; manner):\n") catch {};
+        bots += 1;
+        const manner = std.mem.trim(u8, bot.persona, " \r\n\t");
+        const first = manner[0 .. std.mem.indexOfScalar(u8, manner, '\n') orelse manner.len];
+        b.print(ar, "- {s}: {s}, on {s}; {s}\n", .{ bot.id, bot.name, a.agentName(bot.agent), first[0..@min(first.len, 160)] }) catch {};
     }
     return .{ .text = b.items };
+}
+
+/// Who a session or task is to the agents: its bot's name, or its agent's.
+pub fn whoName(a: *App, agent_id: []const u8, bot: ?[]const u8) []const u8 {
+    if (bot) |id| if (a.store.bot(id)) |x| return x.name;
+    return a.agentName(agent_id);
 }
 
 fn delegate(a: *App, ar: std.mem.Allocator, s: *Session, args: ?Value) Said {
@@ -510,7 +529,7 @@ fn statusText(a: *App, ar: std.mem.Allocator, s: *Session, ids: []const Value) [
             b.print(ar, "## {s}\nNo such task.\n\n", .{text}) catch {};
             continue;
         };
-        b.print(ar, "## t{d}: {s} ({s})\n", .{ t.id, t.title, a.agentName(t.agent) }) catch {};
+        b.print(ar, "## t{d}: {s} ({s})\n", .{ t.id, t.title, whoName(a, t.agent, t.bot) }) catch {};
         if (t.finished() and t.ended > t.started and t.started > 0) {
             var buf: [32]u8 = undefined;
             b.print(ar, "Took {s}.\n", .{@import("../model/transcript.zig").duration(&buf, t.ended - t.started)}) catch {};
@@ -674,7 +693,7 @@ fn begin(a: *App, t: *Task, cwd: ?[]const u8) void {
     if (cwd) |d| s.cwd = a.gpa.dupe(u8, d) catch null;
     s.saved_title = a.gpa.dupe(u8, t.title) catch null;
     s.updated = a.now();
-    const told = briefing(a, t, a.agentName(parent.agent)) orelse return fail(a, t, "Out of memory");
+    const told = briefing(a, t, whoName(a, parent.agent, parent.bot)) orelse return fail(a, t, "Out of memory");
     s.queue.append(a.gpa, .{ .text = told, .images = &.{} }) catch {
         a.gpa.free(told);
         s.destroy();
@@ -704,11 +723,12 @@ fn briefing(a: *App, t: *const Task, lead_name: []const u8) ?[]u8 {
         const d = find(a, id) orelse continue;
         const r = std.mem.trim(u8, d.report, " \r\n\t");
         b.print(a.gpa, "\n\nDone before you, t{d} ({s}) reported:\n{s}{s}", .{ d.id, d.title, r[0..@min(r.len, 4000)], if (r.len > 4000) " …" else "" }) catch return null;
+        if (d.check_ok == false) b.print(a.gpa, "\nIts check did not pass ({s}): your worktree holds that work, failure included.", .{d.check}) catch return null;
     }
     b.print(a.gpa, "\n\n(Handed to you by {s}, another agent here.", .{lead_name}) catch return null;
     if (t.branch) |br| b.print(a.gpa, " You work in a git worktree of your own, on branch {s}: change files freely there; what you leave is committed for you as you finish.", .{br}) catch return null;
     if (t.branch != null and t.after.len > 0) b.appendSlice(a.gpa, " It already holds the work of the tasks done before you.") catch return null;
-    if (t.setup.len > 0 and std.mem.indexOf(u8, t.setup, "` passed") != null) b.print(a.gpa, " Its setup ran before you: {s}.", .{t.setup}) catch return null;
+    if (t.setup.len > 0 and std.mem.indexOf(u8, t.setup, "` passed") != null) b.appendSlice(a.gpa, " The folder's setup already ran there.") catch return null;
     if (t.branch != null) if (a.byKey(t.parent)) |lead| if (a.workspaceOf(lead)) |ws| {
         const cmd = std.mem.trim(u8, a.store.folderTask(ws.path).check, " \r\n\t");
         if (cmd.len > 0) b.print(a.gpa, " When you finish, `{s}` is run there and how it went passed back: make it pass.", .{cmd}) catch return null;
@@ -1096,7 +1116,7 @@ fn settle(a: *App, t: *Task) void {
     const ar = j.arena.allocator();
     j.dir = ar.dupe(u8, t.worktree.?) catch "";
     j.base = ar.dupe(u8, t.base orelse "HEAD") catch "HEAD";
-    j.msg = std.fmt.allocPrint(ar, "t{d}: {s}\n\nDone by {s}, handed out in BM Relay.", .{ t.id, t.title, a.agentName(t.agent) }) catch "relay task";
+    j.msg = std.fmt.allocPrint(ar, "t{d}: {s}\n\nDone by {s}, handed out in BM Relay.", .{ t.id, t.title, whoName(a, t.agent, t.bot) }) catch "relay task";
     if (t.status == .done) if (a.byKey(t.parent)) |lead| if (a.workspaceOf(lead)) |ws| {
         j.check = ar.dupe(u8, std.mem.trim(u8, a.store.folderTask(ws.path).check, " \r\n\t")) catch "";
         const child = a.byKey(t.child);
@@ -1180,13 +1200,118 @@ fn settleDone(j: *Settle) void {
     setText(a.gpa, &t.stat, j.stat);
     if (j.check_res) |r| {
         const ar = j.arena.allocator();
-        setText(a.gpa, &t.check, std.fmt.allocPrint(ar, "`{s}` {s}", .{ j.check, shell.verdict(ar, r) }) catch "");
+        // Failing as a task it started after did: not this one's doing, maybe.
+        const tidied = if (r.ok) "" else tidy(ar, r.out, &.{ j.cwd, j.dir });
+        const out = tidied[tidied.len -| 1500..];
+        var before: std.ArrayList(u8) = .empty;
+        var echo: ?u32 = null;
+        if (!r.ok) for (t.after) |id| if (find(a, id)) |d| if (d.check_ok == false) {
+            before.print(ar, "{s}t{d}", .{ if (before.items.len > 0) ", " else "", d.id }) catch {};
+            if (sameBut(out, d.check_out)) echo = d.id;
+        };
+        const why = if (echo) |id|
+            std.fmt.allocPrint(ar, ", the same way it did for t{d}, whose work this one holds", .{id}) catch ""
+        else if (before.items.len > 0)
+            std.fmt.allocPrint(ar, "; it failed for {s} before, whose work this one holds", .{before.items}) catch ""
+        else
+            "";
+        setText(a.gpa, &t.check, std.fmt.allocPrint(ar, "`{s}` {s}{s}", .{ j.check, shell.verdict(ar, r), why }) catch "");
         t.check_ok = r.ok;
-        setText(a.gpa, &t.check_out, if (r.ok) "" else r.out[r.out.len -| 1500..]);
+        setText(a.gpa, &t.check_out, if (echo != null) "" else out);
     }
     persist(a);
     pump(a);
     a.redraw();
+}
+
+/// What a check printed, for the lead to read: no colours, no worktree's
+/// paths (they are "."), no lines that are only rules or timings, no runs
+/// of blank lines.
+pub fn tidy(ar: std.mem.Allocator, out: []const u8, dirs: []const []const u8) []const u8 {
+    var plain: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < out.len) {
+        if (out[i] == 0x1b and i + 1 < out.len and out[i + 1] == '[') {
+            i += 2;
+            while (i < out.len and !(out[i] >= 0x40 and out[i] <= 0x7e)) i += 1;
+            i += 1;
+            continue;
+        }
+        if (out[i] == '\r') {
+            i += 1;
+            continue;
+        }
+        plain.append(ar, out[i]) catch return out;
+        i += 1;
+    }
+    var text: []const u8 = plain.items;
+    for (dirs) |d| {
+        if (d.len < 2) continue;
+        const with_slash = std.fmt.allocPrint(ar, "{s}/", .{d}) catch continue;
+        text = std.mem.replaceOwned(u8, ar, text, with_slash, "") catch text;
+        text = std.mem.replaceOwned(u8, ar, text, d, ".") catch text;
+    }
+    var b: std.ArrayList(u8) = .empty;
+    var blank = true;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |l| {
+        const bare = std.mem.trim(u8, l, " \t");
+        if (bare.len == 0) {
+            if (!blank) b.append(ar, '\n') catch {};
+            blank = true;
+            continue;
+        }
+        if (onlyRule(bare) or isTiming(bare)) continue;
+        b.appendSlice(ar, std.mem.trimEnd(u8, l, " \t")) catch {};
+        b.append(ar, '\n') catch {};
+        blank = false;
+    }
+    return std.mem.trim(u8, b.items, "\n");
+}
+
+/// A line drawn of ─ ⎯ = - _ * and the like, with a title in it at most:
+/// it starts with three of them and ends with one.
+fn onlyRule(l: []const u8) bool {
+    var cps: [512]u21 = undefined;
+    var n: usize = 0;
+    const view = std.unicode.Utf8View.init(l) catch return false;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |c| {
+        if (n == cps.len) return false;
+        cps[n] = c;
+        n += 1;
+    }
+    if (n < 6) return false;
+    for (cps[0..3]) |c| if (!isRule(c)) return false;
+    return isRule(cps[n - 1]);
+}
+
+fn isRule(c: u21) bool {
+    return switch (c) {
+        '-', '=', '_', '*', '~', 0x2500...0x257f, 0x23af, 0x2014, 0x2013 => true,
+        else => false,
+    };
+}
+
+/// The same output but for numbers (timings, counts of ms).
+fn sameBut(x: []const u8, y: []const u8) bool {
+    var i: usize = 0;
+    var k: usize = 0;
+    while (true) {
+        while (i < x.len and std.ascii.isDigit(x[i])) i += 1;
+        while (k < y.len and std.ascii.isDigit(y[k])) k += 1;
+        if (i == x.len or k == y.len) return i == x.len and k == y.len;
+        if (x[i] != y[k]) return false;
+        i += 1;
+        k += 1;
+    }
+}
+
+/// "Duration 1.2s", "Start at 10:41:02", "Time: 0.4 s": when, not what.
+fn isTiming(l: []const u8) bool {
+    const heads = [_][]const u8{ "Duration ", "Start at ", "Time:", "Ran all test suites", "Finished in ", "RUN  v" };
+    for (heads) |h| if (std.mem.startsWith(u8, l, h)) return true;
+    return false;
 }
 
 const Land = struct {

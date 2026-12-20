@@ -532,3 +532,85 @@ test "git's numstat in words" {
     try std.testing.expectEqualStrings("3 files, +13 −2\n  src/a.zig +10 −2\n  img.png (binary)\n  README.md +3 −0", s);
     try std.testing.expectEqualStrings("", orchestra.summarize(arena.allocator(), ""));
 }
+
+test "what the lead and the agents read: names, a check's output tidied, a failure that came from before" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "repo");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const repo = try std.fs.path.join(gpa, &.{ base, "repo" });
+    defer gpa.free(repo);
+    sh(repo, &.{ "init", "-q", "-b", "main" }) catch return error.SkipZigTest; // no git
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/a.txt", .data = "a\n" });
+    try sh(repo, &.{ "add", "-A" });
+    try sh(repo, &.{ "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", "first" });
+
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.data.mute = true;
+    const ws = a.workspaces.items[0];
+    gpa.free(ws.path);
+    ws.path = try gpa.dupe(u8, repo);
+    // Fails while broken.txt is there, in colour, with its path whole, a
+    // rule and a timing.
+    a.store.setFolderTask(.{ .path = repo, .check = "if test -f broken.txt; then printf '\\033[31mFAIL\\033[0m %s/broken.txt took %sms\\n\\n\\n────────────\\nDuration 3ms\\n' \"$PWD\" $$; exit 1; fi" });
+    a.store.setBots(&.{
+        .{ .id = "cto", .name = "CTO", .agent = "claude", .persona = "Lead.", .lead = true },
+        .{ .id = "dev", .name = "Dev", .agent = "nobody-has-this", .persona = "Codes." },
+    });
+    const lead = state.Session.create(gpa, a.newKey(), "none");
+    lead.lead = true;
+    lead.bot = try gpa.dupe(u8, "cto");
+    lead.token = try gpa.dupe(u8, "0123456789abcdef");
+    try ws.sessions.append(gpa, lead);
+    var srv: relay.Server = undefined;
+    srv.io = io;
+
+    const t1 = try newTask(a, 1, lead.key, "Break", &.{});
+    t1.bot = try gpa.dupe(u8, "dev");
+    const t2 = try newTask(a, 2, lead.key, "Review", &.{1});
+    orchestra.pump(a);
+    settle();
+    // Handed out by the lead's bot, by name.
+    try std.testing.expect(std.mem.indexOf(u8, a.byKey(t1.child).?.queue.items[0].text, "Handed to you by CTO,") != null);
+    try writeAndEnd(a, t1, "broken.txt");
+    try std.testing.expectEqual(@as(?bool, false), t1.check_ok);
+    try std.testing.expect(std.mem.startsWith(u8, t1.check_out, "FAIL broken.txt took "));
+    try std.testing.expect(std.mem.indexOf(u8, t1.check_out, base) == null);
+    try std.testing.expect(std.mem.indexOf(u8, t1.check_out, "\x1b") == null);
+    try std.testing.expect(std.mem.indexOf(u8, t1.check_out, "Duration") == null);
+    try std.testing.expect(std.mem.indexOf(u8, t1.check_out, "───") == null);
+
+    // The next is told the work it holds fails its check, and fails the
+    // same way: said so, not blamed, its output not repeated.
+    while (t2.child == 0 or t2.phase != .none) settle();
+    try std.testing.expect(std.mem.indexOf(u8, a.byKey(t2.child).?.queue.items[0].text, "Its check did not pass") != null);
+    try writeAndEnd(a, t2, "review.txt");
+    try std.testing.expectEqual(@as(?bool, false), t2.check_ok);
+    try std.testing.expect(std.mem.indexOf(u8, t2.check, "the same way it did for t1") != null);
+    try std.testing.expectEqualStrings("", t2.check_out);
+
+    // The lead reads bots by name, and no agent it can't hand work to.
+    const w = try ask(a, &srv, "0123456789abcdef", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"wait\",\"arguments\":{\"task_ids\":[\"t1\",\"t2\"]}}}");
+    defer gpa.free(w.reply);
+    try std.testing.expect(std.mem.indexOf(u8, w.reply, "## t1: Break (Dev)") != null);
+    const list = try ask(a, &srv, "0123456789abcdef", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"list_agents\",\"arguments\":{}}}");
+    defer gpa.free(list.reply);
+    try std.testing.expect(std.mem.indexOf(u8, list.reply, "- dev:") == null);
+}
+
+test "a check's output tidied" {
+    const ar = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(ar);
+    defer arena.deinit();
+    const out = "\x1b[1m RUN \x1b[22m v1.6.0 /w/t1\r\n\n ✓ /w/t1/src/a.test.ts (2)\n\n\n\n⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯\n FAIL /w/t1/apps/web/b.ts\n⎯⎯⎯⎯⎯[1/1]⎯\n  Start at  10:41:02\n  Duration  1.2s\n--- a\n";
+    const got = orchestra.tidy(arena.allocator(), out, &.{ "/w/t1/apps/web", "/w/t1" });
+    try std.testing.expectEqualStrings(" ✓ src/a.test.ts (2)\n\n FAIL b.ts\n--- a", got);
+}
