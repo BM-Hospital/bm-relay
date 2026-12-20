@@ -1127,8 +1127,16 @@ fn settleWork(j: *Settle) void {
     j.stat = summarize(ar, nums);
     // After the commit: what the check leaves (reports, caches) stays out
     // of the branch.
-    if (j.check.len > 0) j.check_res = shell.run(ar, io, j.cwd, withRoot(ar, j.check, j.dir), j.a.env, check_max);
+    if (j.check.len > 0) {
+        // One check at a time: side by side, a service's tests fight over
+        // its port, its database, and fail for nothing the task did.
+        check_lock.lockUncancelable(io);
+        defer check_lock.unlock(io);
+        j.check_res = shell.run(ar, io, j.cwd, withRoot(ar, j.check, j.dir), j.a.env, check_max);
+    }
 }
+
+var check_lock: std.Io.Mutex = .init;
 
 /// `git diff --numstat` in words: "3 files, +40 −12", then a line a file.
 pub fn summarize(ar: std.mem.Allocator, nums: []const u8) []const u8 {

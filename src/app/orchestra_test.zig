@@ -472,6 +472,51 @@ test "a monorepo's package: the worktree beside the repository, env files copied
     try std.testing.expect(std.mem.indexOf(u8, tk.stat, ".env") == null);
 }
 
+test "tasks done at once run their checks one at a time" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "repo");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const repo = try std.fs.path.join(gpa, &.{ base, "repo" });
+    defer gpa.free(repo);
+    sh(repo, &.{ "init", "-q", "-b", "main" }) catch return error.SkipZigTest; // no git
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/a.txt", .data = "a\n" });
+    try sh(repo, &.{ "add", "-A" });
+    try sh(repo, &.{ "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", "first" });
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.data.mute = true;
+    const ws = a.workspaces.items[0];
+    gpa.free(ws.path);
+    ws.path = try gpa.dupe(u8, repo);
+    // As a test that takes a port: it fails while another holds it.
+    const check = try std.fmt.allocPrint(gpa, "mkdir '{s}/port' 2>/dev/null || {{ echo busy; exit 1; }}; sleep 0.3; rmdir '{s}/port'", .{ base, base });
+    defer gpa.free(check);
+    a.store.setFolderTask(.{ .path = repo, .check = check });
+    const lead = state.Session.create(gpa, a.newKey(), "none");
+    lead.lead = true;
+    try ws.sessions.append(gpa, lead);
+    var tks: [3]*orchestra.Task = undefined;
+    for (&tks, 0..) |*x, i| x.* = try newTask(a, @intCast(i + 1), lead.key, "Same port", &.{});
+    orchestra.pump(a);
+    settle();
+    for (tks) |tk| {
+        const child = a.byKey(tk.child).?;
+        for (child.queue.items) |q| q.deinit(gpa);
+        child.queue.clearRetainingCapacity();
+        orchestra.turnEnded(a, child, .done);
+    }
+    for (tks) |tk| while (!tk.finished()) settle();
+    for (tks) |tk| try std.testing.expectEqual(@as(?bool, true), tk.check_ok);
+}
+
 test "{root} in a command is the worktree, quoted" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
