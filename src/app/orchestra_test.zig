@@ -411,6 +411,75 @@ test "setup and check: a setup that fails, a task stopped, one in the folder its
     try std.testing.expect(std.mem.startsWith(u8, t1.stat, "2 files"));
 }
 
+test "a monorepo's package: the worktree beside the repository, env files copied in and kept off the branch, {root} for the setup" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    mainthread.init() catch return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var env = try std.testing.environ.createMap(gpa);
+    defer env.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "repo/apps/web");
+    try tmp.dir.createDirPath(io, "repo/packages/utils");
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const repo = try std.fs.path.join(gpa, &.{ base, "repo" });
+    defer gpa.free(repo);
+    const web = try std.fs.path.join(gpa, &.{ repo, "apps", "web" });
+    defer gpa.free(web);
+    sh(repo, &.{ "init", "-q", "-b", "main" }) catch return error.SkipZigTest; // no git
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/.gitignore", .data = ".env*\nnode_modules\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/apps/web/index.js", .data = "1\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/packages/utils/index.js", .data = "1\n" });
+    try sh(repo, &.{ "add", "-A" });
+    try sh(repo, &.{ "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", "first" });
+    // Not in git: only here.
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/apps/web/.env", .data = "API_URL=http://api.local\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "repo/packages/utils/.env.local", .data = "K=V\n" });
+
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.store.data.mute = true;
+    try std.testing.expect(a.store.path == null);
+    const ws = a.workspaces.items[0];
+    gpa.free(ws.path);
+    ws.path = try gpa.dupe(u8, web);
+    // The setup runs at the top, the check in the package.
+    a.store.setFolderTask(.{ .path = web, .setup = "cd {root} && mkdir -p node_modules && pwd > node_modules/where", .check = "test -f .env && test -f {root}/node_modules/where" });
+    const lead = state.Session.create(gpa, a.newKey(), "none");
+    lead.lead = true;
+    try ws.sessions.append(gpa, lead);
+    const tk = try newTask(a, 1, lead.key, "Web", &.{});
+    orchestra.pump(a);
+    settle();
+    const wt = tk.worktree.?;
+    // Beside the repository, not in it.
+    try std.testing.expect(!std.mem.startsWith(u8, wt, repo));
+    try std.testing.expectEqualStrings(base, std.fs.path.dirname(std.fs.path.dirname(wt).?).?);
+    try std.testing.expect(std.mem.indexOf(u8, tk.setup, "passed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, tk.setup, "after copying 2 env files") != null);
+    const where = try std.fs.path.join(gpa, &.{ wt, "node_modules", "where" });
+    defer gpa.free(where);
+    const said = try std.Io.Dir.cwd().readFileAlloc(io, where, gpa, .limited(4096));
+    defer gpa.free(said);
+    try std.testing.expectEqualStrings(wt, std.mem.trim(u8, said, "\n"));
+    try writeAndEnd(a, tk, "form.js");
+    try std.testing.expectEqual(@as(?bool, true), tk.check_ok);
+    // Only what it wrote is on its branch.
+    try std.testing.expect(std.mem.startsWith(u8, tk.stat, "1 file"));
+    try std.testing.expect(std.mem.indexOf(u8, tk.stat, "form.js") != null);
+    try std.testing.expect(std.mem.indexOf(u8, tk.stat, ".env") == null);
+}
+
+test "{root} in a command is the worktree, quoted" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("npm ci", orchestra.withRoot(arena.allocator(), "npm ci", "/w t"));
+    const out = orchestra.withRoot(arena.allocator(), "cd {root} && npm ci --prefix {root}", "/w t");
+    try std.testing.expectEqualStrings("cd \"/w t\" && npm ci --prefix \"/w t\"", out);
+}
+
 test "git's numstat in words" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

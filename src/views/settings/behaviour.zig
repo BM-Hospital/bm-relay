@@ -130,7 +130,7 @@ fn tasks(a: *App, c: *ui.Context) void {
             a.store.save();
         }
     }
-    rows.footnote(c, "Run in the worktree of each task a lead hands out in this folder. The setup gets it ready (a new worktree has no installed packages); the check's result goes back to the lead with the task's report, and the task is told it will be run.");
+    rows.footnote(c, "Run in the worktree of each task a lead hands out in this folder. The setup gets it ready (a new worktree has no installed packages); the check's result goes back to the lead with the task's report, and the task is told it will be run. {root} is the worktree's top folder: in a monorepo's package, cd {root} && npm ci. Env files git ignores (.env, .env.local) are copied in first.");
 }
 
 fn allowed(a: *App, c: *ui.Context) void {

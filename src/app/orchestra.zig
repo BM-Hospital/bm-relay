@@ -867,6 +867,12 @@ const Prepare = struct {
     /// The folder's setup, run in the worktree once made, and how it went.
     setup: []const u8 = "",
     setup_res: ?shell.Result = null,
+    /// The worktree goes beside the repository, not beside the app's
+    /// state: where is known once git says where the repository is.
+    beside: bool = false,
+    name: []const u8 = "",
+    /// Env files git ignores, copied from the repository into the worktree.
+    copied: usize = 0,
     err: ?[]const u8 = null,
     cwd: []const u8 = "",
     sha: []const u8 = "",
@@ -879,8 +885,9 @@ fn prepare(a: *App, t: *Task, folder: []const u8) void {
     const ar = j.arena.allocator();
     j.folder = ar.dupe(u8, folder) catch "";
     j.setup = ar.dupe(u8, std.mem.trim(u8, a.store.folderTask(folder).setup, " \r\n\t")) catch "";
-    const name = std.fmt.allocPrint(ar, "{s}-t{d}-{x}", .{ std.fs.path.basename(folder), t.id, &j.rand }) catch "";
-    j.dir = std.fs.path.join(ar, &.{ worktreeRoot(a, ar, folder), name }) catch "";
+    j.name = std.fmt.allocPrint(ar, "{s}-t{d}-{x}", .{ std.fs.path.basename(folder), t.id, &j.rand }) catch "";
+    j.beside = a.store.path == null;
+    j.dir = std.fs.path.join(ar, &.{ worktreeRoot(a, ar, folder), j.name }) catch "";
     const sl = slug(ar, t.title);
     j.branch = std.fmt.allocPrint(ar, "relay/t{d}{s}{s}", .{ t.id, if (sl.len > 0) "-" else "", sl }) catch "";
     // On from the last task it waited for whose branch is still its own.
@@ -908,13 +915,16 @@ fn gitLine(ar: std.mem.Allocator, io: std.Io, cwd: []const u8, args: []const []c
 fn prepareWork(j: *Prepare) void {
     const ar = j.arena.allocator();
     const io = j.a.io;
-    switch (gitLine(ar, io, j.folder, &.{ "rev-parse", "--show-toplevel" })) {
-        .ok => {},
+    const top = switch (gitLine(ar, io, j.folder, &.{ "rev-parse", "--show-toplevel" })) {
+        .ok => |x| x,
         .err => {
             j.not_git = true;
             return;
         },
-    }
+    };
+    // Beside the repository, not inside it (the folder may be one of its
+    // own, as in a monorepo).
+    if (j.beside) j.dir = std.fs.path.join(ar, &.{ worktreeRoot(j.a, ar, top), j.name }) catch j.dir;
     const prefix = switch (gitLine(ar, io, j.folder, &.{ "rev-parse", "--show-prefix" })) {
         .ok => |x| x,
         .err => "",
@@ -964,7 +974,48 @@ fn prepareWork(j: *Prepare) void {
         .ok => |x| j.sha = x,
         .err => {},
     };
-    if (j.setup.len > 0) j.setup_res = shell.run(ar, io, j.cwd, j.setup, j.a.env, setup_max);
+    j.copied = copyEnvFiles(ar, io, top, j.dir);
+    if (j.setup.len > 0) j.setup_res = shell.run(ar, io, j.cwd, withRoot(ar, j.setup, j.dir), j.a.env, setup_max);
+}
+
+/// The most env files copied into a worktree, and the largest.
+const env_files_max = 64;
+const env_file_size = 1 << 20;
+
+/// Copies the env files of repository `top` that git ignores (`.env`,
+/// `.env.local`, in any folder) into worktree `dir`, where they are not:
+/// a new worktree has only what git keeps. Still ignored there, they stay
+/// off its branch. How many it copied.
+fn copyEnvFiles(ar: std.mem.Allocator, io: std.Io, top: []const u8, dir: []const u8) usize {
+    const list = switch (git.run(ar, io, top, &.{ "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory" })) {
+        .ok => |x| x,
+        .err => return 0,
+    };
+    var n: usize = 0;
+    var lines = std.mem.splitScalar(u8, list, '\n');
+    while (lines.next()) |raw| {
+        const rel = std.mem.trimEnd(u8, raw, "\r");
+        if (rel.len == 0 or rel[rel.len - 1] == '/') continue;
+        const base = rel[if (std.mem.lastIndexOfScalar(u8, rel, '/')) |i| i + 1 else 0..];
+        if (!std.mem.startsWith(u8, base, ".env")) continue;
+        if (n >= env_files_max) break;
+        const from = std.fs.path.join(ar, &.{ top, rel }) catch continue;
+        const to = std.fs.path.join(ar, &.{ dir, rel }) catch continue;
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, from, ar, .limited(env_file_size)) catch continue;
+        if (std.fs.path.dirname(to)) |d| std.Io.Dir.cwd().createDirPath(io, d) catch {};
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = to, .data = bytes }) catch continue;
+        n += 1;
+    }
+    return n;
+}
+
+/// `command` with `{root}` as the worktree's top folder, quoted: in a
+/// folder inside a repository (a monorepo's package) the setup may need to
+/// run at its top: `cd {root} && npm ci`.
+pub fn withRoot(ar: std.mem.Allocator, command: []const u8, root: []const u8) []const u8 {
+    if (std.mem.indexOf(u8, command, "{root}") == null) return command;
+    const quoted = std.fmt.allocPrint(ar, "\"{s}\"", .{root}) catch return command;
+    return std.mem.replaceOwned(u8, ar, command, "{root}", quoted) catch command;
 }
 
 /// Adds `text` to what is said of where task `t` works.
@@ -998,9 +1049,14 @@ fn prepareDone(j: *Prepare) void {
         t.worktree = a.gpa.dupe(u8, j.dir) catch null;
         t.branch = a.gpa.dupe(u8, j.branch) catch null;
         t.base = a.gpa.dupe(u8, j.sha) catch null;
+        if (j.copied > 0 and j.setup_res == null) {
+            var buf: [64]u8 = undefined;
+            setText(a.gpa, &t.setup, std.fmt.bufPrint(&buf, "copied {d} env file{s}", .{ j.copied, if (j.copied == 1) "" else "s" }) catch "");
+        }
         if (j.setup_res) |r| {
             const ar = j.arena.allocator();
-            setText(a.gpa, &t.setup, std.fmt.allocPrint(ar, "`{s}` {s}", .{ j.setup, shell.verdict(ar, r) }) catch "");
+            const copied = if (j.copied == 0) "" else std.fmt.allocPrint(ar, " (after copying {d} env file{s})", .{ j.copied, if (j.copied == 1) "" else "s" }) catch "";
+            setText(a.gpa, &t.setup, std.fmt.allocPrint(ar, "`{s}` {s}{s}", .{ j.setup, shell.verdict(ar, r), copied }) catch "");
             if (!r.ok) {
                 const out = r.out[r.out.len -| 1200..];
                 addNote(a.gpa, t, std.fmt.allocPrint(ar, "Its setup {s} did not pass; it ended:\n{s}", .{ t.setup, out }) catch "Its setup did not pass.");
@@ -1071,7 +1127,7 @@ fn settleWork(j: *Settle) void {
     j.stat = summarize(ar, nums);
     // After the commit: what the check leaves (reports, caches) stays out
     // of the branch.
-    if (j.check.len > 0) j.check_res = shell.run(ar, io, j.cwd, j.check, j.a.env, check_max);
+    if (j.check.len > 0) j.check_res = shell.run(ar, io, j.cwd, withRoot(ar, j.check, j.dir), j.a.env, check_max);
 }
 
 /// `git diff --numstat` in words: "3 files, +40 −12", then a line a file.
