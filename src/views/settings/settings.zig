@@ -56,6 +56,11 @@ pub const State = struct {
     /// The custom instructions, made when Behaviour first shows.
     instructions: ?ui.TextArea = null,
 
+    /// A folder's commands for its tasks, and the folder they are of.
+    task_folder: ?[]u8 = null,
+    task_setup: ui.TextBuffer = .{},
+    task_check: ui.TextBuffer = .{},
+
     /// The agent being edited: its index, or the list's length for a new one.
     agent_edit: ?usize = null,
     agent_name: ui.TextBuffer = .{},
@@ -83,6 +88,8 @@ pub const State = struct {
         s.clearNote(gpa);
         if (s.instructions) |*x| x.deinit();
         s.instructions = null;
+        if (s.task_folder) |x| gpa.free(x);
+        s.task_folder = null;
     }
 
     pub fn clearSkipped(s: *State, gpa: std.mem.Allocator) void {

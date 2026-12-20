@@ -71,6 +71,16 @@ pub const Task = struct {
     base: []const u8 = "",
     stat: []const u8 = "",
     landed: []const u8 = "",
+    /// How its check went: "passed in 4s", "failed (exit 1) in 9s".
+    check: []const u8 = "",
+};
+
+/// What a folder's tasks run in their worktrees: `setup` once it is made
+/// (dependencies), `check` once a task is done (its tests).
+pub const FolderTask = struct {
+    path: []const u8,
+    setup: []const u8 = "",
+    check: []const u8 = "",
 };
 
 pub const Mcp = struct {
@@ -129,6 +139,8 @@ pub const Data = struct {
     task_minutes: u32 = 30,
     /// The tasks leads handed out, the last ones.
     tasks: []const Task = &.{},
+    /// Each folder's commands for its tasks.
+    folder_tasks: []const FolderTask = &.{},
     /// The agent new sessions use.
     agent: []const u8 = "claude",
     /// The default agents this file has been offered: one added to the
@@ -261,6 +273,20 @@ pub const Store = struct {
         var out: std.ArrayList([]const u8) = .empty;
         for (s.data.workspaces) |w| if (!std.mem.eql(u8, w, path)) out.append(s.a(), w) catch {};
         s.data.workspaces = out.items;
+    }
+
+    /// Folder `path`'s commands for its tasks; empty when it has none.
+    pub fn folderTask(s: *const Store, path: []const u8) FolderTask {
+        for (s.data.folder_tasks) |f| if (std.mem.eql(u8, f.path, path)) return f;
+        return .{ .path = path };
+    }
+
+    pub fn setFolderTask(s: *Store, with: FolderTask) void {
+        var out: std.ArrayList(FolderTask) = .empty;
+        for (s.data.folder_tasks) |f| if (!std.mem.eql(u8, f.path, with.path)) out.append(s.a(), f) catch {};
+        if (with.setup.len > 0 or with.check.len > 0)
+            out.append(s.a(), .{ .path = s.dupe(with.path), .setup = s.dupe(with.setup), .check = s.dupe(with.check) }) catch {};
+        s.data.folder_tasks = out.items;
     }
 
     // Defaults: "model", "mode", "thinking" and the like, by agent:

@@ -18,6 +18,7 @@ const relay = @import("../host/relay.zig");
 const check = @import("../host/agent_check.zig");
 const json = @import("../acp/json.zig");
 const git = @import("../host/git.zig");
+const shell = @import("../host/shell.zig");
 const jobs = @import("../host/jobs.zig");
 const store_mod = @import("../host/store.zig");
 
@@ -28,6 +29,9 @@ const Value = std.json.Value;
 pub const max_running = 3;
 /// A lead's tasks are 1 deep; theirs 2, and those hand nothing on.
 pub const max_depth = 2;
+/// How long a folder's setup and check may run (s).
+pub const setup_max = 15 * 60;
+pub const check_max = 10 * 60;
 /// How long a `wait` holds before it says how the tasks are doing (s): under
 /// the minute an agent like Codex gives a tool by default.
 pub const wait_default = 45;
@@ -67,6 +71,15 @@ pub const Task = struct {
     landed: Landed = .none,
     /// Why the last merge failed.
     merge_err: []u8 = &.{},
+    /// How its folder's setup went in its worktree: "`npm ci` passed in 2s".
+    setup: []u8 = &.{},
+    /// How its folder's check went once it was done, and the end of what
+    /// the check printed when it did not pass.
+    check: []u8 = &.{},
+    check_ok: ?bool = null,
+    check_out: []u8 = &.{},
+    /// Its folder's setup or check is to run in the phase it is in.
+    runs_cmd: bool = false,
 
     pub const Status = enum { queued, running, done, failed, stopped };
     pub const Phase = enum { none, preparing, settling, merging };
@@ -95,6 +108,9 @@ pub const Task = struct {
         gpa.free(t.stat);
         gpa.free(t.note);
         gpa.free(t.merge_err);
+        gpa.free(t.setup);
+        gpa.free(t.check);
+        gpa.free(t.check_out);
         gpa.destroy(t);
     }
 };
@@ -366,27 +382,46 @@ const Props = struct {
 
 fn listAgents(a: *App, ar: std.mem.Allocator) Said {
     var b: std.ArrayList(u8) = .empty;
+    // Those not installed, or off, can't be handed anything: named once.
+    const agents = a.store.data.agents;
+    const ok = ar.alloc(bool, agents.len) catch return .{ .err = "Out of memory" };
+    var missing: std.ArrayList(u8) = .empty;
     b.appendSlice(ar, "Agents (id: name, state):\n") catch {};
-    for (a.store.data.agents) |ag| {
+    for (agents, ok) |ag, *fine| {
+        fine.* = false;
         if (ag.off) continue;
-        const r = check.check(ar, a.io, a.env, ag.id, ag.command);
-        const word = switch (r) {
+        const word = switch (check.check(ar, a.io, a.env, ag.id, ag.command)) {
             .ready => "ready",
             .found => "installed",
             .sign_in => "installed, not signed in",
-            .missing => "not installed",
+            .missing => {
+                missing.print(ar, "{s}{s}", .{ if (missing.items.len > 0) ", " else "", ag.id }) catch {};
+                continue;
+            },
         };
+        fine.* = true;
         b.print(ar, "- {s}: {s}, {s}\n", .{ ag.id, ag.name, word }) catch {};
     }
-    if (a.store.data.bots.len > 0) {
-        b.appendSlice(ar, "\nBots (id: name, on agent; manner):\n") catch {};
-        for (a.store.data.bots) |bot| {
-            const manner = std.mem.trim(u8, bot.persona, " \r\n\t");
-            const first = manner[0 .. std.mem.indexOfScalar(u8, manner, '\n') orelse manner.len];
-            b.print(ar, "- {s}: {s}, on {s}; {s}\n", .{ bot.id, bot.name, bot.agent, first[0..@min(first.len, 160)] }) catch {};
-        }
+    if (missing.items.len > 0) b.print(ar, "Not installed here, so not to be handed work: {s}.\n", .{missing.items}) catch {};
+    var bots: usize = 0;
+    for (a.store.data.bots) |bot| {
+        const fine = for (agents, ok) |ag, f| {
+            if (std.mem.eql(u8, ag.id, bot.agent)) break f;
+        } else false;
+        if (!fine) continue;
+        if (bots == 0) b.appendSlice(ar, "\nBots (id: name, on agent; manner):\n") catch {};
+        bots += 1;
+        const manner = std.mem.trim(u8, bot.persona, " \r\n\t");
+        const first = manner[0 .. std.mem.indexOfScalar(u8, manner, '\n') orelse manner.len];
+        b.print(ar, "- {s}: {s}, on {s}; {s}\n", .{ bot.id, bot.name, a.agentName(bot.agent), first[0..@min(first.len, 160)] }) catch {};
     }
     return .{ .text = b.items };
+}
+
+/// Who a session or task is to the agents: its bot's name, or its agent's.
+pub fn whoName(a: *App, agent_id: []const u8, bot: ?[]const u8) []const u8 {
+    if (bot) |id| if (a.store.bot(id)) |x| return x.name;
+    return a.agentName(agent_id);
 }
 
 fn delegate(a: *App, ar: std.mem.Allocator, s: *Session, args: ?Value) Said {
@@ -494,7 +529,7 @@ fn statusText(a: *App, ar: std.mem.Allocator, s: *Session, ids: []const Value) [
             b.print(ar, "## {s}\nNo such task.\n\n", .{text}) catch {};
             continue;
         };
-        b.print(ar, "## t{d}: {s} ({s})\n", .{ t.id, t.title, a.agentName(t.agent) }) catch {};
+        b.print(ar, "## t{d}: {s} ({s})\n", .{ t.id, t.title, whoName(a, t.agent, t.bot) }) catch {};
         if (t.finished() and t.ended > t.started and t.started > 0) {
             var buf: [32]u8 = undefined;
             b.print(ar, "Took {s}.\n", .{@import("../model/transcript.zig").duration(&buf, t.ended - t.started)}) catch {};
@@ -519,6 +554,10 @@ fn statusText(a: *App, ar: std.mem.Allocator, s: *Session, ids: []const Value) [
                 b.print(ar, "\nWhat it changed, on branch {s}:\n{s}\n", .{ br, t.stat }) catch {}
             else
                 b.print(ar, "\nIt changed no files (branch {s}).\n", .{br}) catch {};
+            if (t.check.len > 0) {
+                b.print(ar, "Check {s}.\n", .{t.check}) catch {};
+                if (t.check_ok == false and t.check_out.len > 0) b.print(ar, "It ended:\n```\n{s}\n```\n", .{t.check_out}) catch {};
+            }
             switch (t.landed) {
                 .merged => b.appendSlice(ar, "Merged into the folder.\n") catch {},
                 .discarded => b.appendSlice(ar, "Thrown away.\n") catch {},
@@ -551,6 +590,10 @@ fn message(a: *App, ar: std.mem.Allocator, s: *Session, args: ?Value) Said {
     t.status = .running;
     t.started = a.now();
     t.ended = 0;
+    // Checked again once it is done.
+    setText(a.gpa, &t.check, "");
+    setText(a.gpa, &t.check_out, "");
+    t.check_ok = null;
     child.queue.append(a.gpa, .{ .text = a.gpa.dupe(u8, text) catch return .{ .err = "Out of memory" }, .images = &.{} }) catch return .{ .err = "Out of memory" };
     if (child.conn == null) {
         if (a.workspaceOf(child)) |ws| agent.connect(a, child, ws, .load);
@@ -650,7 +693,7 @@ fn begin(a: *App, t: *Task, cwd: ?[]const u8) void {
     if (cwd) |d| s.cwd = a.gpa.dupe(u8, d) catch null;
     s.saved_title = a.gpa.dupe(u8, t.title) catch null;
     s.updated = a.now();
-    const told = briefing(a, t, a.agentName(parent.agent)) orelse return fail(a, t, "Out of memory");
+    const told = briefing(a, t, whoName(a, parent.agent, parent.bot)) orelse return fail(a, t, "Out of memory");
     s.queue.append(a.gpa, .{ .text = told, .images = &.{} }) catch {
         a.gpa.free(told);
         s.destroy();
@@ -680,10 +723,16 @@ fn briefing(a: *App, t: *const Task, lead_name: []const u8) ?[]u8 {
         const d = find(a, id) orelse continue;
         const r = std.mem.trim(u8, d.report, " \r\n\t");
         b.print(a.gpa, "\n\nDone before you, t{d} ({s}) reported:\n{s}{s}", .{ d.id, d.title, r[0..@min(r.len, 4000)], if (r.len > 4000) " …" else "" }) catch return null;
+        if (d.check_ok == false) b.print(a.gpa, "\nIts check did not pass ({s}): your worktree holds that work, failure included.", .{d.check}) catch return null;
     }
     b.print(a.gpa, "\n\n(Handed to you by {s}, another agent here.", .{lead_name}) catch return null;
     if (t.branch) |br| b.print(a.gpa, " You work in a git worktree of your own, on branch {s}: change files freely there; what you leave is committed for you as you finish.", .{br}) catch return null;
     if (t.branch != null and t.after.len > 0) b.appendSlice(a.gpa, " It already holds the work of the tasks done before you.") catch return null;
+    if (t.setup.len > 0 and std.mem.indexOf(u8, t.setup, "` passed") != null) b.appendSlice(a.gpa, " The folder's setup already ran there.") catch return null;
+    if (t.branch != null) if (a.byKey(t.parent)) |lead| if (a.workspaceOf(lead)) |ws| {
+        const cmd = std.mem.trim(u8, a.store.folderTask(ws.path).check, " \r\n\t");
+        if (cmd.len > 0) b.print(a.gpa, " When you finish, `{s}` is run there and how it went passed back: make it pass.", .{cmd}) catch return null;
+    };
     if (t.note.len > 0) b.print(a.gpa, " Note: {s}.", .{std.mem.trimEnd(u8, t.note, ".")}) catch return null;
     b.appendSlice(a.gpa, " End with a short report of what you did and found: it is passed back.)") catch return null;
     return b.toOwnedSlice(a.gpa) catch null;
@@ -762,8 +811,8 @@ pub fn tick(a: *App) void {
 /// What task `t` does now, in a few words: "editing src/auth.zig".
 pub fn activity(a: *App, ar: std.mem.Allocator, t: *const Task) []const u8 {
     switch (t.phase) {
-        .preparing => return "making its worktree",
-        .settling => return "committing what it changed",
+        .preparing => return if (t.runs_cmd) "making its worktree and running its setup" else "making its worktree",
+        .settling => return if (t.runs_cmd) "committing what it changed and running its check" else "committing what it changed",
         .merging => return "merging",
         .none => {},
     }
@@ -835,6 +884,15 @@ const Prepare = struct {
     not_git: bool = false,
     /// Branches of `also` that would not merge cleanly.
     clash: []const u8 = "",
+    /// The folder's setup, run in the worktree once made, and how it went.
+    setup: []const u8 = "",
+    setup_res: ?shell.Result = null,
+    /// The worktree goes beside the repository, not beside the app's
+    /// state: where is known once git says where the repository is.
+    beside: bool = false,
+    name: []const u8 = "",
+    /// Env files git ignores, copied from the repository into the worktree.
+    copied: usize = 0,
     err: ?[]const u8 = null,
     cwd: []const u8 = "",
     sha: []const u8 = "",
@@ -846,8 +904,10 @@ fn prepare(a: *App, t: *Task, folder: []const u8) void {
     a.io.random(&j.rand);
     const ar = j.arena.allocator();
     j.folder = ar.dupe(u8, folder) catch "";
-    const name = std.fmt.allocPrint(ar, "{s}-t{d}-{x}", .{ std.fs.path.basename(folder), t.id, &j.rand }) catch "";
-    j.dir = std.fs.path.join(ar, &.{ worktreeRoot(a, ar, folder), name }) catch "";
+    j.setup = ar.dupe(u8, std.mem.trim(u8, a.store.folderTask(folder).setup, " \r\n\t")) catch "";
+    j.name = std.fmt.allocPrint(ar, "{s}-t{d}-{x}", .{ std.fs.path.basename(folder), t.id, &j.rand }) catch "";
+    j.beside = a.store.path == null;
+    j.dir = std.fs.path.join(ar, &.{ worktreeRoot(a, ar, folder), j.name }) catch "";
     const sl = slug(ar, t.title);
     j.branch = std.fmt.allocPrint(ar, "relay/t{d}{s}{s}", .{ t.id, if (sl.len > 0) "-" else "", sl }) catch "";
     // On from the last task it waited for whose branch is still its own.
@@ -861,6 +921,7 @@ fn prepare(a: *App, t: *Task, folder: []const u8) void {
     std.mem.reverse([]const u8, others.items);
     j.also = others.items;
     t.phase = .preparing;
+    t.runs_cmd = j.setup.len > 0;
     jobs.spawn(Prepare, j, prepareWork, prepareDone);
 }
 
@@ -874,13 +935,16 @@ fn gitLine(ar: std.mem.Allocator, io: std.Io, cwd: []const u8, args: []const []c
 fn prepareWork(j: *Prepare) void {
     const ar = j.arena.allocator();
     const io = j.a.io;
-    switch (gitLine(ar, io, j.folder, &.{ "rev-parse", "--show-toplevel" })) {
-        .ok => {},
+    const top = switch (gitLine(ar, io, j.folder, &.{ "rev-parse", "--show-toplevel" })) {
+        .ok => |x| x,
         .err => {
             j.not_git = true;
             return;
         },
-    }
+    };
+    // Beside the repository, not inside it (the folder may be one of its
+    // own, as in a monorepo).
+    if (j.beside) j.dir = std.fs.path.join(ar, &.{ worktreeRoot(j.a, ar, top), j.name }) catch j.dir;
     const prefix = switch (gitLine(ar, io, j.folder, &.{ "rev-parse", "--show-prefix" })) {
         .ok => |x| x,
         .err => "",
@@ -930,6 +994,56 @@ fn prepareWork(j: *Prepare) void {
         .ok => |x| j.sha = x,
         .err => {},
     };
+    j.copied = copyEnvFiles(ar, io, top, j.dir);
+    if (j.setup.len > 0) j.setup_res = shell.run(ar, io, j.cwd, withRoot(ar, j.setup, j.dir), j.a.env, setup_max);
+}
+
+/// The most env files copied into a worktree, and the largest.
+const env_files_max = 64;
+const env_file_size = 1 << 20;
+
+/// Copies the env files of repository `top` that git ignores (`.env`,
+/// `.env.local`, in any folder) into worktree `dir`, where they are not:
+/// a new worktree has only what git keeps. Still ignored there, they stay
+/// off its branch. How many it copied.
+fn copyEnvFiles(ar: std.mem.Allocator, io: std.Io, top: []const u8, dir: []const u8) usize {
+    const list = switch (git.run(ar, io, top, &.{ "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory" })) {
+        .ok => |x| x,
+        .err => return 0,
+    };
+    var n: usize = 0;
+    var lines = std.mem.splitScalar(u8, list, '\n');
+    while (lines.next()) |raw| {
+        const rel = std.mem.trimEnd(u8, raw, "\r");
+        if (rel.len == 0 or rel[rel.len - 1] == '/') continue;
+        const base = rel[if (std.mem.lastIndexOfScalar(u8, rel, '/')) |i| i + 1 else 0..];
+        if (!std.mem.startsWith(u8, base, ".env")) continue;
+        if (n >= env_files_max) break;
+        const from = std.fs.path.join(ar, &.{ top, rel }) catch continue;
+        const to = std.fs.path.join(ar, &.{ dir, rel }) catch continue;
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, from, ar, .limited(env_file_size)) catch continue;
+        if (std.fs.path.dirname(to)) |d| std.Io.Dir.cwd().createDirPath(io, d) catch {};
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = to, .data = bytes }) catch continue;
+        n += 1;
+    }
+    return n;
+}
+
+/// `command` with `{root}` as the worktree's top folder, quoted: in a
+/// folder inside a repository (a monorepo's package) the setup may need to
+/// run at its top: `cd {root} && npm ci`.
+pub fn withRoot(ar: std.mem.Allocator, command: []const u8, root: []const u8) []const u8 {
+    if (std.mem.indexOf(u8, command, "{root}") == null) return command;
+    const quoted = std.fmt.allocPrint(ar, "\"{s}\"", .{root}) catch return command;
+    return std.mem.replaceOwned(u8, ar, command, "{root}", quoted) catch command;
+}
+
+/// Adds `text` to what is said of where task `t` works.
+fn addNote(gpa: std.mem.Allocator, t: *Task, text: []const u8) void {
+    if (t.note.len == 0) return setText(gpa, &t.note, text);
+    const both = std.mem.concat(gpa, u8, &.{ t.note, "\n", text }) catch return;
+    gpa.free(t.note);
+    t.note = both;
 }
 
 fn prepareDone(j: *Prepare) void {
@@ -955,9 +1069,22 @@ fn prepareDone(j: *Prepare) void {
         t.worktree = a.gpa.dupe(u8, j.dir) catch null;
         t.branch = a.gpa.dupe(u8, j.branch) catch null;
         t.base = a.gpa.dupe(u8, j.sha) catch null;
+        if (j.copied > 0 and j.setup_res == null) {
+            var buf: [64]u8 = undefined;
+            setText(a.gpa, &t.setup, std.fmt.bufPrint(&buf, "copied {d} env file{s}", .{ j.copied, if (j.copied == 1) "" else "s" }) catch "");
+        }
+        if (j.setup_res) |r| {
+            const ar = j.arena.allocator();
+            const copied = if (j.copied == 0) "" else std.fmt.allocPrint(ar, " (after copying {d} env file{s})", .{ j.copied, if (j.copied == 1) "" else "s" }) catch "";
+            setText(a.gpa, &t.setup, std.fmt.allocPrint(ar, "`{s}` {s}{s}", .{ j.setup, shell.verdict(ar, r), copied }) catch "");
+            if (!r.ok) {
+                const out = r.out[r.out.len -| 1200..];
+                addNote(a.gpa, t, std.fmt.allocPrint(ar, "Its setup {s} did not pass; it ended:\n{s}", .{ t.setup, out }) catch "Its setup did not pass.");
+            }
+        }
         if (j.clash.len > 0) {
             var buf: [700]u8 = undefined;
-            setText(a.gpa, &t.note, std.fmt.bufPrint(&buf, "These branches would not merge cleanly into its worktree, so it works without them: {s}", .{j.clash[0..@min(j.clash.len, 500)]}) catch "Some branches it waited for would not merge cleanly into its worktree.");
+            addNote(a.gpa, t, std.fmt.bufPrint(&buf, "These branches would not merge cleanly into its worktree, so it works without them: {s}", .{j.clash[0..@min(j.clash.len, 500)]}) catch "Some branches it waited for would not merge cleanly into its worktree.");
         }
     }
     // Stopped while its worktree was made: it stays, to be thrown away.
@@ -977,6 +1104,10 @@ const Settle = struct {
     base: []const u8,
     msg: []const u8,
     stat: []const u8 = "",
+    /// The folder's check, run where the task worked once it is committed.
+    check: []const u8 = "",
+    cwd: []const u8 = "",
+    check_res: ?shell.Result = null,
 };
 
 fn settle(a: *App, t: *Task) void {
@@ -985,8 +1116,14 @@ fn settle(a: *App, t: *Task) void {
     const ar = j.arena.allocator();
     j.dir = ar.dupe(u8, t.worktree.?) catch "";
     j.base = ar.dupe(u8, t.base orelse "HEAD") catch "HEAD";
-    j.msg = std.fmt.allocPrint(ar, "t{d}: {s}\n\nDone by {s}, handed out in BM Relay.", .{ t.id, t.title, a.agentName(t.agent) }) catch "relay task";
+    j.msg = std.fmt.allocPrint(ar, "t{d}: {s}\n\nDone by {s}, handed out in BM Relay.", .{ t.id, t.title, whoName(a, t.agent, t.bot) }) catch "relay task";
+    if (t.status == .done) if (a.byKey(t.parent)) |lead| if (a.workspaceOf(lead)) |ws| {
+        j.check = ar.dupe(u8, std.mem.trim(u8, a.store.folderTask(ws.path).check, " \r\n\t")) catch "";
+        const child = a.byKey(t.child);
+        j.cwd = ar.dupe(u8, if (child) |ch| ch.cwd orelse j.dir else j.dir) catch j.dir;
+    };
     t.phase = .settling;
+    t.runs_cmd = j.check.len > 0;
     jobs.spawn(Settle, j, settleWork, settleDone);
 }
 
@@ -1005,10 +1142,21 @@ fn settleWork(j: *Settle) void {
     };
     const nums = switch (git.run(ar, io, j.dir, &.{ "diff", "--numstat", j.base, "HEAD" })) {
         .ok => |x| x,
-        .err => return,
+        .err => "",
     };
     j.stat = summarize(ar, nums);
+    // After the commit: what the check leaves (reports, caches) stays out
+    // of the branch.
+    if (j.check.len > 0) {
+        // One check at a time: side by side, a service's tests fight over
+        // its port, its database, and fail for nothing the task did.
+        check_lock.lockUncancelable(io);
+        defer check_lock.unlock(io);
+        j.check_res = shell.run(ar, io, j.cwd, withRoot(ar, j.check, j.dir), j.a.env, check_max);
+    }
 }
+
+var check_lock: std.Io.Mutex = .init;
 
 /// `git diff --numstat` in words: "3 files, +40 −12", then a line a file.
 pub fn summarize(ar: std.mem.Allocator, nums: []const u8) []const u8 {
@@ -1050,9 +1198,136 @@ fn settleDone(j: *Settle) void {
     const t = find(a, j.id) orelse return;
     t.phase = .none;
     setText(a.gpa, &t.stat, j.stat);
+    if (j.check_res) |r| {
+        const ar = j.arena.allocator();
+        // Failing as a task it started after did: not this one's doing, maybe.
+        const tidied = if (r.ok) "" else tidy(ar, r.out, &.{ j.cwd, j.dir });
+        // Its last 1500 bytes, from a line's start.
+        const cut = tidied.len -| 1500;
+        const out = if (cut == 0) tidied else if (std.mem.indexOfScalarPos(u8, tidied, cut, '\n')) |nl| tidied[nl + 1 ..] else tidied[cut..];
+        var before: std.ArrayList(u8) = .empty;
+        var echo: ?u32 = null;
+        if (!r.ok) for (t.after) |id| if (find(a, id)) |d| if (d.check_ok == false) {
+            before.print(ar, "{s}t{d}", .{ if (before.items.len > 0) ", " else "", d.id }) catch {};
+            if (sameBut(ar, out, d.check_out)) echo = d.id;
+        };
+        const why = if (echo) |id|
+            std.fmt.allocPrint(ar, ", the same way it did for t{d}, whose work this one holds", .{id}) catch ""
+        else if (before.items.len > 0)
+            std.fmt.allocPrint(ar, "; it failed for {s} before, whose work this one holds", .{before.items}) catch ""
+        else
+            "";
+        setText(a.gpa, &t.check, std.fmt.allocPrint(ar, "`{s}` {s}{s}", .{ j.check, shell.verdict(ar, r), why }) catch "");
+        t.check_ok = r.ok;
+        setText(a.gpa, &t.check_out, if (echo != null) "" else out);
+    }
     persist(a);
     pump(a);
     a.redraw();
+}
+
+/// What a check printed, for the lead to read: no colours, no worktree's
+/// paths (they are "."), no lines that are only rules or timings, no runs
+/// of blank lines.
+pub fn tidy(ar: std.mem.Allocator, out: []const u8, dirs: []const []const u8) []const u8 {
+    var plain: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < out.len) {
+        if (out[i] == 0x1b and i + 1 < out.len and out[i + 1] == '[') {
+            i += 2;
+            while (i < out.len and !(out[i] >= 0x40 and out[i] <= 0x7e)) i += 1;
+            i += 1;
+            continue;
+        }
+        if (out[i] == '\r') {
+            i += 1;
+            continue;
+        }
+        plain.append(ar, out[i]) catch return out;
+        i += 1;
+    }
+    var text: []const u8 = plain.items;
+    for (dirs) |d| {
+        if (d.len < 2) continue;
+        const with_slash = std.fmt.allocPrint(ar, "{s}/", .{d}) catch continue;
+        text = std.mem.replaceOwned(u8, ar, text, with_slash, "") catch text;
+        text = std.mem.replaceOwned(u8, ar, text, d, ".") catch text;
+    }
+    var b: std.ArrayList(u8) = .empty;
+    var blank = true;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |l| {
+        const bare = std.mem.trim(u8, l, " \t");
+        if (bare.len == 0) {
+            if (!blank) b.append(ar, '\n') catch {};
+            blank = true;
+            continue;
+        }
+        if (onlyRule(bare) or isTiming(bare)) continue;
+        b.appendSlice(ar, std.mem.trimEnd(u8, l, " \t")) catch {};
+        b.append(ar, '\n') catch {};
+        blank = false;
+    }
+    return std.mem.trim(u8, b.items, "\n");
+}
+
+/// A line drawn of ─ ⎯ = - _ * and the like, with a title in it at most:
+/// it starts with three of them and ends with one.
+fn onlyRule(l: []const u8) bool {
+    var cps: [512]u21 = undefined;
+    var n: usize = 0;
+    const view = std.unicode.Utf8View.init(l) catch return false;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |c| {
+        if (n == cps.len) return false;
+        cps[n] = c;
+        n += 1;
+    }
+    if (n < 6) return false;
+    for (cps[0..3]) |c| if (!isRule(c)) return false;
+    return isRule(cps[n - 1]);
+}
+
+fn isRule(c: u21) bool {
+    return switch (c) {
+        '-', '=', '_', '*', '~', 0x2500...0x257f, 0x23af, 0x2014, 0x2013 => true,
+        else => false,
+    };
+}
+
+/// The same output but for numbers (timings, counts of ms) and the order
+/// of its lines (test files run side by side end in any order).
+pub fn sameBut(ar: std.mem.Allocator, x: []const u8, y: []const u8) bool {
+    if (x.len == 0 or y.len == 0) return false;
+    const xs = bareLines(ar, x) orelse return false;
+    const ys = bareLines(ar, y) orelse return false;
+    if (xs.len != ys.len) return false;
+    for (xs, ys) |l, m| if (!std.mem.eql(u8, l, m)) return false;
+    return true;
+}
+
+/// `text`'s lines without their digits, sorted.
+fn bareLines(ar: std.mem.Allocator, text: []const u8) ?[][]const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| {
+        var b: std.ArrayList(u8) = .empty;
+        for (l) |c| if (!std.ascii.isDigit(c)) b.append(ar, c) catch return null;
+        list.append(ar, b.items) catch return null;
+    }
+    std.mem.sort([]const u8, list.items, {}, struct {
+        fn lt(_: void, p: []const u8, q: []const u8) bool {
+            return std.mem.lessThan(u8, p, q);
+        }
+    }.lt);
+    return list.items;
+}
+
+/// "Duration 1.2s", "Start at 10:41:02", "Time: 0.4 s": when, not what.
+fn isTiming(l: []const u8) bool {
+    const heads = [_][]const u8{ "Duration ", "Start at ", "Time:", "Ran all test suites", "Finished in ", "RUN  v" };
+    for (heads) |h| if (std.mem.startsWith(u8, l, h)) return true;
+    return false;
 }
 
 const Land = struct {
@@ -1166,6 +1441,7 @@ pub fn persist(a: *App) void {
             .base = st.dupe(t.base orelse ""),
             .stat = st.dupe(t.stat),
             .landed = if (t.landed == .none) "" else @tagName(t.landed),
+            .check = st.dupe(t.check),
         };
     }
     st.data.tasks = list;
@@ -1210,6 +1486,8 @@ pub fn restore(a: *App) void {
             .base = dupeOpt(a.gpa, r.base),
             .stat = a.gpa.dupe(u8, r.stat) catch &.{},
             .landed = std.meta.stringToEnum(Task.Landed, r.landed) orelse .none,
+            .check = a.gpa.dupe(u8, r.check) catch &.{},
+            .check_ok = if (r.check.len == 0) null else std.mem.indexOf(u8, r.check, "` passed") != null,
         };
         a.tasks.append(a.gpa, t) catch {
             t.deinit(a.gpa);
