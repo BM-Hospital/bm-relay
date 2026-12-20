@@ -614,3 +614,12 @@ test "a check's output tidied" {
     const got = orchestra.tidy(arena.allocator(), out, &.{ "/w/t1/apps/web", "/w/t1" });
     try std.testing.expectEqualStrings(" ✓ src/a.test.ts (2)\n\n FAIL b.ts\n--- a", got);
 }
+
+test "the same failure, but for timings and the order test files ended in" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    try std.testing.expect(orchestra.sameBut(ar, " ❯ b.test.ts 7ms\n ✓ a.test.ts 3ms\nFAIL b", " ✓ a.test.ts 1ms\n ❯ b.test.ts 12ms\nFAIL b"));
+    try std.testing.expect(!orchestra.sameBut(ar, " ✓ a.test.ts\nFAIL b", " ✓ a.test.ts\nFAIL c"));
+    try std.testing.expect(!orchestra.sameBut(ar, "", ""));
+}

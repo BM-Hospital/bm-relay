@@ -1202,12 +1202,14 @@ fn settleDone(j: *Settle) void {
         const ar = j.arena.allocator();
         // Failing as a task it started after did: not this one's doing, maybe.
         const tidied = if (r.ok) "" else tidy(ar, r.out, &.{ j.cwd, j.dir });
-        const out = tidied[tidied.len -| 1500..];
+        // Its last 1500 bytes, from a line's start.
+        const cut = tidied.len -| 1500;
+        const out = if (cut == 0) tidied else if (std.mem.indexOfScalarPos(u8, tidied, cut, '\n')) |nl| tidied[nl + 1 ..] else tidied[cut..];
         var before: std.ArrayList(u8) = .empty;
         var echo: ?u32 = null;
         if (!r.ok) for (t.after) |id| if (find(a, id)) |d| if (d.check_ok == false) {
             before.print(ar, "{s}t{d}", .{ if (before.items.len > 0) ", " else "", d.id }) catch {};
-            if (sameBut(out, d.check_out)) echo = d.id;
+            if (sameBut(ar, out, d.check_out)) echo = d.id;
         };
         const why = if (echo) |id|
             std.fmt.allocPrint(ar, ", the same way it did for t{d}, whose work this one holds", .{id}) catch ""
@@ -1293,18 +1295,32 @@ fn isRule(c: u21) bool {
     };
 }
 
-/// The same output but for numbers (timings, counts of ms).
-fn sameBut(x: []const u8, y: []const u8) bool {
-    var i: usize = 0;
-    var k: usize = 0;
-    while (true) {
-        while (i < x.len and std.ascii.isDigit(x[i])) i += 1;
-        while (k < y.len and std.ascii.isDigit(y[k])) k += 1;
-        if (i == x.len or k == y.len) return i == x.len and k == y.len;
-        if (x[i] != y[k]) return false;
-        i += 1;
-        k += 1;
+/// The same output but for numbers (timings, counts of ms) and the order
+/// of its lines (test files run side by side end in any order).
+pub fn sameBut(ar: std.mem.Allocator, x: []const u8, y: []const u8) bool {
+    if (x.len == 0 or y.len == 0) return false;
+    const xs = bareLines(ar, x) orelse return false;
+    const ys = bareLines(ar, y) orelse return false;
+    if (xs.len != ys.len) return false;
+    for (xs, ys) |l, m| if (!std.mem.eql(u8, l, m)) return false;
+    return true;
+}
+
+/// `text`'s lines without their digits, sorted.
+fn bareLines(ar: std.mem.Allocator, text: []const u8) ?[][]const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| {
+        var b: std.ArrayList(u8) = .empty;
+        for (l) |c| if (!std.ascii.isDigit(c)) b.append(ar, c) catch return null;
+        list.append(ar, b.items) catch return null;
     }
+    std.mem.sort([]const u8, list.items, {}, struct {
+        fn lt(_: void, p: []const u8, q: []const u8) bool {
+            return std.mem.lessThan(u8, p, q);
+        }
+    }.lt);
+    return list.items;
 }
 
 /// "Duration 1.2s", "Start at 10:41:02", "Time: 0.4 s": when, not what.
