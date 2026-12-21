@@ -284,7 +284,7 @@ fn drawTurn(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, fil
         // document compare its ends, not the whole reply, each frame. A
         // tool call after it starts another answer: another key.
         const key: ?u64 = if (streaming) std.hash.Wyhash.hash(0, std.mem.asBytes(&[4]u64{ s.key, index, turn.answerStart(), @bitCast(turn.started) })) else null;
-        const r = ui.markdown(c, answer, .{ .state = &turn.md.?, .streaming = streaming, .stream = key, .extensions = md_ext, .size = 14, .images = @import("../app/pictures.zig").reader(a, c, s) });
+        const r = ui.markdown(c, answer, .{ .state = &turn.md.?, .streaming = streaming, .stream = key, .extensions = md_ext, .size = 14, .copy_markdown = true, .images = @import("../app/pictures.zig").reader(a, c, s) });
         if (r.link) |url| _ = myzig.shell.openUrl(url);
         viewer.clickable(a, c, from);
         if (r.copied != null) a.copiedToast("Copied");
