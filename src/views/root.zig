@@ -51,6 +51,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("viewer.zig").draw(a, c);
     _ = ui.toasts(c, &a.toasts);
     escapeStops(a, c);
+    ui.perfHud(c, &a.hud);
 }
 
 /// Escape stops the running turn from anywhere in the window. Asked last

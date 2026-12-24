@@ -122,6 +122,9 @@ pub const App = struct {
     toasts: ui.Toasts = .{},
 
     sidebar_open: bool = true,
+    /// myzig's performance HUD (Ctrl+Alt+Shift+P): frames a second, each
+    /// frame's cost, memory and CPU, in the release build too.
+    hud: ui.PerfHud = .{},
     /// The sidebar's scrolling list, by id: the header's line shows once
     /// it is scrolled.
     side_list: u64 = 0,

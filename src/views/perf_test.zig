@@ -162,11 +162,11 @@ const Stats = struct {
         var sum: f64 = 0;
         for (xs) |v| sum += v;
         std.debug.print("{s:<44} frames={d:>4}  avg={d:>7.2}ms  p50={d:>7.2}  p95={d:>7.2}  max={d:>7.2} | build={d:>6.2} layout={d:>6.2} paint={d:>6.2} apply={d:>6.3} | nodes={d} passes<={d} | >16ms={d} atlas-resets={d}\n", .{
-            st.name,                         xs.len,                    sum / n,
-            xs[xs.len / 2],                  xs[@min(xs.len - 1, xs.len * 95 / 100)], xs[xs.len - 1],
-            st.build / n,                    st.layout / n,             st.paint / n,
-            st.apply / n,                    st.nodes,                  st.passes,
-            st.slow,                         st.resets,
+            st.name,        xs.len,                                  sum / n,
+            xs[xs.len / 2], xs[@min(xs.len - 1, xs.len * 95 / 100)], xs[xs.len - 1],
+            st.build / n,   st.layout / n,                           st.paint / n,
+            st.apply / n,   st.nodes,                                st.passes,
+            st.slow,        st.resets,
         });
     }
 };
@@ -312,6 +312,137 @@ test "perf: many sessions at once" {
     try manySessions(1, 60);
     try manySessions(4, 60);
     try manySessions(8, 60);
+}
+
+/// The transcript's list where the slow scrolling is: flung through turns
+/// never shown, jumped about as a scroll bar is dragged, its width changed
+/// every frame as the sidebar is dragged, every work log open, one turn of
+/// hundreds of calls; and a sidebar of hundreds of sessions.
+fn listCases(turns: usize) !void {
+    const gpa = std.testing.allocator;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const a = try open(gpa, &env);
+    defer ct.freeApp(a);
+    const s = session(a, 1, turns, 25);
+    a.active = s;
+    var h: Win = .{ .a = a };
+    var tester: ui.Tester = undefined;
+    try window(&tester, &h);
+    defer tester.deinit();
+    var label: [64]u8 = undefined;
+    const list_id = blk: {
+        var ids = tester.ctx.scroll_limit.iterator();
+        var best: u64 = 0;
+        var most: f32 = 0;
+        while (ids.next()) |e| if (e.value_ptr.* > most) {
+            most = e.value_ptr.*;
+            best = e.key_ptr.*;
+        };
+        break :blk best;
+    };
+    {
+        // A touchpad's fling: 2400 points a frame, through turns never built.
+        var st: Stats = .{ .name = try std.fmt.bufPrint(&label, "fling up, unseen turns, {d} turns", .{turns}) };
+        var n: usize = 0;
+        while (n < 400) : (n += 1) {
+            tester.ctx.input.mouse = .{ .x = 1000, .y = 400 };
+            if (!tester.ctx.applyScroll(2400)) break;
+            frameTimed(&tester, &st, 0);
+        }
+        st.report();
+    }
+    {
+        // The scroll bar dragged: a far place each frame.
+        var st: Stats = .{ .name = try std.fmt.bufPrint(&label, "scroll bar jumps, {d} turns", .{turns}) };
+        var rng = std.Random.DefaultPrng.init(7);
+        for (0..120) |_| {
+            const limit = tester.ctx.scroll_limit.get(list_id) orelse 0;
+            tester.ctx.scroll.put(gpa, list_id, rng.random().float(f32) * limit) catch {};
+            frameTimed(&tester, &st, 0);
+        }
+        st.report();
+    }
+    {
+        // The sidebar dragged: the transcript's width changes every frame,
+        // and every row's height with it.
+        var st: Stats = .{ .name = try std.fmt.bufPrint(&label, "width changing each frame, {d} turns", .{turns}) };
+        for (0..120) |i| {
+            const d: f32 = @floatFromInt(i % 60);
+            a.store.data.sidebar_width = 240 + d * 3;
+            frameTimed(&tester, &st, 0);
+        }
+        st.report();
+        var w2: Stats = .{ .name = try std.fmt.bufPrint(&label, "window resized each frame, {d} turns", .{turns}) };
+        for (0..60) |i| {
+            const d: f32 = @floatFromInt(i % 30);
+            tester.resize(1600 - d * 8, 1000);
+            frameTimed(&tester, &w2, 0);
+        }
+        tester.resize(1600, 1000);
+        w2.report();
+    }
+    {
+        for (0..s.thread.turns.items.len) |i| s.expanded.put(a.gpa, i, {}) catch {};
+        tester.ctx.scroll.put(gpa, list_id, 0) catch {};
+        for (0..3) |_| tester.frame();
+        var st: Stats = .{ .name = try std.fmt.bufPrint(&label, "work logs open, wheel down, {d} turns", .{turns}) };
+        var n: usize = 0;
+        while (n < 300) : (n += 1) {
+            tester.ctx.input.mouse = .{ .x = 1000, .y = 400 };
+            if (!tester.ctx.applyScroll(-600)) break;
+            frameTimed(&tester, &st, 0);
+        }
+        st.report();
+    }
+    {
+        // One turn of 300 calls, its log open, its answer long.
+        const big = state.Session.create(a.gpa, 99, "claude");
+        big.loaded = true;
+        fullTurn(big, big.thread.arena.allocator(), 300);
+        big.thread.settle(1);
+        big.expanded.put(a.gpa, 0, {}) catch {};
+        a.workspaces.items[0].sessions.append(a.gpa, big) catch unreachable;
+        a.active = big;
+        for (0..4) |_| tester.frame();
+        var st: Stats = .{ .name = "one turn of 300 calls, log open, wheel" };
+        var n: usize = 0;
+        while (n < 200) : (n += 1) {
+            tester.ctx.input.mouse = .{ .x = 1000, .y = 400 };
+            if (!tester.ctx.applyScroll(400)) break;
+            frameTimed(&tester, &st, 0);
+        }
+        st.report();
+        a.active = s;
+    }
+    {
+        // A sidebar of 300 sessions, all shown, one of them working.
+        const w = a.workspaces.items[0];
+        for (0..300) |i| {
+            const x = state.Session.create(a.gpa, 1000 + i, "claude");
+            x.saved_title = std.fmt.allocPrint(a.gpa, "Fix the report filter, take {d}", .{i}) catch unreachable;
+            w.sessions.append(a.gpa, x) catch unreachable;
+        }
+        w.show_all = true;
+        for (0..4) |_| tester.frame();
+        var st: Stats = .{ .name = "sidebar of 300 sessions, idle" };
+        for (0..60) |_| frameTimed(&tester, &st, 0);
+        st.report();
+        var sw: Stats = .{ .name = "sidebar of 300 sessions, wheel" };
+        for (0..80) |_| {
+            tester.ctx.input.mouse = .{ .x = 120, .y = 500 };
+            _ = tester.ctx.applyScroll(-120);
+            frameTimed(&tester, &sw, 0);
+        }
+        sw.report();
+    }
+}
+
+test "perf: the long lists" {
+    if (!opts.bench) return error.SkipZigTest;
+    std.debug.print("\n", .{});
+    try listCases(60);
+    try listCases(200);
 }
 
 const agent = @import("../app/agent.zig");
@@ -503,5 +634,34 @@ test "perf: a recorded session replayed" {
         const all: f64 = @as(f64, @floatFromInt(nowNs() - t0)) / 1e6;
         st.report();
         std.debug.print("  {d} lines in {d:.0} ms\n", .{ rec.lines.len * n, all });
+    }
+}
+
+test "perf: the settings file saved" {
+    if (!opts.bench) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+    const path = try std.fs.path.join(gpa, &.{ dir, "store.json" });
+    defer gpa.free(path);
+    inline for (.{ 100, 500, 2000 }) |n| {
+        var st = @import("../host/store.zig").Store.init(gpa, io, path);
+        defer st.deinit();
+        for (0..n) |i| {
+            var id: [40]u8 = undefined;
+            st.putSession(.{ .id = try std.fmt.bufPrint(&id, "0b7c1e2a-{d:0>8}", .{i}), .agent = "claude", .cwd = "C:\\Users\\DELL\\code\\his-web", .title = "Nâng cấp bm-pdf lên 0.1.5 và sửa lỗi hiển thị mã khoa", .updated = 1_766_000_000_000 + @as(i64, @intCast(i)) });
+        }
+        var best: f64 = 1e9;
+        for (0..5) |_| {
+            const t0 = nowNs();
+            st.save();
+            best = @min(best, @as(f64, @floatFromInt(nowNs() - t0)) / 1e6);
+        }
+        const t1 = nowNs();
+        st.putSession(.{ .id = "0b7c1e2a-00000001", .agent = "claude", .cwd = "x", .updated = 1 });
+        const put: f64 = @as(f64, @floatFromInt(nowNs() - t1)) / 1e6;
+        std.debug.print("store: {d} sessions, save {d:.2} ms, putSession {d:.3} ms\n", .{ n, best, put });
     }
 }
