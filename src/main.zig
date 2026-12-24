@@ -201,6 +201,7 @@ test {
     _ = @import("views/changes_test.zig");
     _ = @import("views/editor_test.zig");
     _ = @import("views/editor_perf_test.zig");
+    _ = @import("views/source_perf_test.zig");
     _ = @import("views/timeline.zig");
     _ = @import("views/composer_menus.zig");
     _ = @import("views/timeline_test.zig");
