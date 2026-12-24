@@ -184,6 +184,18 @@ fn listed(a: *const App, s: *const Session) bool {
     return !s.isEmpty() and s.side() == a.side;
 }
 
+/// Within the last hour: its time shows in green, its folder a dot.
+pub const recent_ms = 3600 * 1000;
+
+/// When a listed session of `w` was updated last; 0 with none.
+fn latest(a: *const App, w: *const Workspace) i64 {
+    var t_max: i64 = 0;
+    for (w.sessions.items) |s| if (listed(a, s)) {
+        t_max = @max(t_max, s.updated);
+    };
+    return t_max;
+}
+
 fn listedCount(a: *const App, w: *const Workspace) usize {
     var n: usize = 0;
     for (w.sessions.items) |s| {
@@ -213,6 +225,15 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
         if (hi.hovered) c.cursor = .hand;
         folderMark(c, w.name, current, a.store.data.motion and working(w));
         clipped(c, w.name, .{ .size = 13, .weight = .semibold, .color = if (current) t.gray_1000 else t.gray_900 });
+        // A session of it updated within the hour: a green dot, found
+        // without opening it or scrolling through its sessions.
+        const last = latest(a, w);
+        if (last > 0 and a.now() - last < recent_ms) {
+            const dot = ui.div(c).w(7).h(7).rounded(4).bg(t.green_900);
+            dot.end();
+            var buf: [32]u8 = undefined;
+            ui.tooltip(c, dot.interaction(), c.print("Updated {s}", .{format.ago(&buf, a.now(), last)}));
+        }
         // Its count, or on hover a new session in it and the fold: the
         // plus is always built, a box that came and went would move the ids
         // after it.
@@ -358,7 +379,8 @@ fn sessionRow(a: *App, c: *ui.Context, s: *Session) void {
             }
         } else if (!statusMark(c, statusOf(s))) {
             var buf: [32]u8 = undefined;
-            ui.text(c, format.ago(&buf, a.now(), s.updated), .{ .size = 12, .color = t.gray_700 });
+            const fresh = s.updated > 0 and a.now() - s.updated < recent_ms;
+            ui.text(c, format.ago(&buf, a.now(), s.updated), .{ .size = 12, .weight = if (fresh) .medium else .regular, .color = if (fresh) t.green_900 else t.gray_700 });
         }
     }
     r.end();
