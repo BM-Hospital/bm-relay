@@ -118,6 +118,9 @@ fn cut(v: []const u8) []const u8 {
 var stale: std.StringHashMapUnmanaged([]const u8) = .empty;
 /// Packages already asked about, this run.
 var asked: std.StringHashMapUnmanaged(void) = .empty;
+/// Packages to start through npx once, the copy in the cache aside: npx
+/// asks the registry and fetches a newer one (`refresh`).
+var forced: std.StringHashMapUnmanaged(void) = .empty;
 /// The script found in npx's cache for each package, this run: finding it
 /// reads every folder of the cache and a manifest in each, on the main
 /// thread, as each session's agent starts. Kept in `kept_gpa`'s memory.
@@ -134,6 +137,11 @@ fn locked() void {
 pub fn direct(a: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, argv: []const []const u8) ?[]const []const u8 {
     const call = callOf(argv) orelse return null;
     locked();
+    if (forced.fetchRemove(call.package)) |kv| {
+        kept_gpa.free(kv.key);
+        lock.unlock();
+        return null;
+    }
     const want = if (stale.get(call.package)) |v| a.dupe(u8, v) catch null else null;
     const old = stale.contains(call.package);
     lock.unlock();
@@ -210,6 +218,17 @@ pub fn check(gpa: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map
     @import("jobs.zig").spawn(Job, job, Job.run, Job.done);
 }
 
+/// The next start of `argv`'s package goes through npx, which fetches a
+/// newer version if npm has one.
+pub fn refresh(argv: []const []const u8) void {
+    const call = callOf(argv) orelse return;
+    locked();
+    defer lock.unlock();
+    if (forced.contains(call.package)) return;
+    const k = kept_gpa.dupe(u8, call.package) catch return;
+    forced.put(kept_gpa, k, {}) catch kept_gpa.free(k);
+}
+
 /// Forgets what this run learned, as the app quits.
 pub fn deinit(gpa: std.mem.Allocator) void {
     locked();
@@ -227,9 +246,13 @@ pub fn deinit(gpa: std.mem.Allocator) void {
         kept_gpa.free(e.value_ptr.*);
     }
     scripts.deinit(kept_gpa);
+    var fk = forced.keyIterator();
+    while (fk.next()) |k| kept_gpa.free(k.*);
+    forced.deinit(kept_gpa);
     // Empty again, not undefined: usable should anything ask once more.
     asked = .empty;
     stale = .empty;
+    forced = .empty;
     scripts = .empty;
 }
 
@@ -324,4 +347,31 @@ test "a package newer on npm starts through npx until its copy is cached" {
     locked();
     defer lock.unlock();
     try std.testing.expect(!stale.contains(pkg));
+}
+
+test "a refresh starts the package through npx once, then from the cache again" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const cache = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(cache);
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("npm_config_cache", cache);
+    const home = "_npx/r1/node_modules/@test/refresh-acp";
+    try tmp.dir.createDirPath(io, home);
+    var sub = try tmp.dir.openDir(io, home, .{});
+    defer sub.close(io);
+    try sub.writeFile(io, .{ .sub_path = "package.json", .data = "{\"version\":\"1.0.0\",\"bin\":\"cli.js\"}" });
+    try sub.writeFile(io, .{ .sub_path = "cli.js", .data = "" });
+    defer deinit(gpa);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const argv: []const []const u8 = &.{ "npx", "-y", "@test/refresh-acp" };
+    try std.testing.expect(direct(arena.allocator(), io, &env, argv) != null);
+    refresh(argv);
+    refresh(argv);
+    try std.testing.expect(direct(arena.allocator(), io, &env, argv) == null);
+    try std.testing.expect(direct(arena.allocator(), io, &env, argv) != null);
 }
