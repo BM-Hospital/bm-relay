@@ -16,12 +16,12 @@ const App = @import("../app/app.zig").App;
 const io = std.testing.io;
 
 /// What the app holds, counted: the bytes live now and at most.
-const Counting = struct {
+pub const Counting = struct {
     child: std.mem.Allocator,
     live: usize = 0,
     peak: usize = 0,
 
-    fn allocator(s: *Counting) std.mem.Allocator {
+    pub fn allocator(s: *Counting) std.mem.Allocator {
         return .{ .ptr = s, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
     }
     fn grew(s: *Counting, old: usize, new: usize) void {
