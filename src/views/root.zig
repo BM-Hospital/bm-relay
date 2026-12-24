@@ -106,8 +106,9 @@ fn sidebarHandle(a: *App, c: *ui.Context) void {
     const it = h.interaction();
     // A line shows where to take it.
     ui.div(c).w(if (it.hovered or it.pressed) 2 else 0).hFull().rounded(1).bg(t.accent.alpha(0.7)).end();
-    // The header's line, on from the sidebar's to the panel's.
-    ui.div(c).absolute().offset(0, 8 + shell.header_h).w(handle_w).h(1).bg(t.line).end();
+    // The header's line, on from the sidebar's to the panel's, while the
+    // sidebar's shows: once its list is scrolled.
+    if (shell.sidebarScrolled(a, c)) ui.div(c).absolute().offset(0, 8 + shell.header_h).w(handle_w).h(1).bg(t.line).end();
     h.end();
     if (it.hovered or it.pressed) c.cursor = .resize_left_right;
     if (it.double_clicked) {

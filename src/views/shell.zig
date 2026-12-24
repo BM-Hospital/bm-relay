@@ -79,7 +79,7 @@ pub fn sidebar(a: *App, c: *ui.Context) void {
     {
         // As tall as the panel's top margin and its header: the lines under
         // both run on as one, across the window.
-        const top = ui.div(c).row().wFull().h(8 + header_h).pl(16).pr(12).gap(8).itemsCenter();
+        const top = ui.div(c).row().wFull().h(8 + header_h).pl(16).pr(14).gap(6).itemsCenter();
         defer top.end();
         k.logo(c, 20);
         ui.text(c, "BM Relay", .{ .size = 14, .weight = .semibold });
@@ -89,7 +89,7 @@ pub fn sidebar(a: *App, c: *ui.Context) void {
     }
     // The line under the header only once the list is scrolled under it,
     // as Claude's sidebar: at the top, nothing to set apart.
-    const under = (c.scroll.get(a.side_list) orelse 0) > 0.5;
+    const under = sidebarScrolled(a, c);
     ui.div(c).wFull().h(1).bg(if (under) t.line else t.line.alpha(0)).end();
     const col = ui.div(c).column().wFull().grow().h(0).px(8).pb(8);
     defer col.end();
@@ -123,6 +123,11 @@ fn navRow(c: *ui.Context, name: []const u8, label: []const u8, keys: []const u8,
 /// Chat, as it always was, and Super Agent: lead sessions handing tasks to
 /// the other agents, and the agents and bots themselves. Two icons in the
 /// header, as Claude's chat and code, each named by its tooltip.
+/// The sidebar's list is scrolled under its header: the header's line shows.
+pub fn sidebarScrolled(a: *const App, c: *ui.Context) bool {
+    return (c.scroll.get(a.side_list) orelse 0) > 0.5;
+}
+
 fn sideTabs(a: *App, c: *ui.Context) void {
     const bar = ui.div(c).row().h(28).p(2).gap(2).rounded(7).bg(t.alpha_100).border(t.line);
     defer bar.end();
