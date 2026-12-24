@@ -70,7 +70,7 @@ test "a file opened from the tree, edited and saved; another made, renamed and d
     tester.typeText("util.zig");
     tester.key(.enter);
     for (0..2) |_| tester.frame();
-    try std.testing.expectEqualStrings("src/util.zig", e.chosen);
+    try std.testing.expectEqualStrings("src/util.zig", e.chosen());
     try std.testing.expectEqualStrings("src/util.zig", e.current().?.path);
     try std.testing.expect(tester.containsText("util.zig"));
 

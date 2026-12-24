@@ -35,13 +35,18 @@ pub const Prompt = enum { none, new_file, new_dir, rename };
 pub const State = struct {
     /// The folder, as the workspace's path.
     root: []u8,
-    /// Each folder read, by its path ("" for the root): what it holds.
-    kids: std.StringHashMapUnmanaged([]files.Entry) = .empty,
-    /// Each folder shown open in the tree, by its path.
-    opened: std.StringHashMapUnmanaged(*bool) = .empty,
-    /// The tree's chosen item, and our own copy of its key.
-    chosen: []const u8 = "",
-    chosen_own: ?[]u8 = null,
+    /// Every path the tree has shown, kept once until the panel closes:
+    /// the outline's open items and its choice point into it, and stay
+    /// good as the folders are read again.
+    pool: std.heap.ArenaAllocator,
+    interned: std.StringHashMapUnmanaged(void) = .empty,
+    /// Each folder read, by its path ("" for the root): the paths it
+    /// holds, its folders first.
+    kids: std.StringHashMapUnmanaged([]const []const u8) = .empty,
+    /// The paths read as folders.
+    dirs: std.StringHashMapUnmanaged(void) = .empty,
+    /// The tree: its open folders and the item chosen.
+    outline: ui.OutlineState([]const u8) = .{},
     tabs: std.ArrayList(*Open) = .empty,
     active: usize = 0,
     prompt: Prompt = .none,
@@ -52,68 +57,71 @@ pub const State = struct {
     /// When the open file was last looked at on disk (ms).
     checked: i64 = 0,
 
+    pub fn init(gpa: std.mem.Allocator, root: []const u8) !State {
+        return .{ .root = try gpa.dupe(u8, root), .pool = .init(gpa) };
+    }
+
     pub fn deinit(e: *State, gpa: std.mem.Allocator) void {
         e.forget(gpa);
-        var it = e.opened.iterator();
-        while (it.next()) |x| {
-            gpa.free(x.key_ptr.*);
-            gpa.destroy(x.value_ptr.*);
-        }
-        e.opened.deinit(gpa);
         e.kids.deinit(gpa);
+        e.dirs.deinit(gpa);
+        e.interned.deinit(gpa);
+        e.outline.deinit(gpa);
+        e.pool.deinit();
         for (e.tabs.items) |o| closeOpen(gpa, o);
         e.tabs.deinit(gpa);
-        if (e.chosen_own) |x| gpa.free(x);
         gpa.free(e.root);
+    }
+
+    /// The pool's copy of `path`.
+    pub fn intern(e: *State, gpa: std.mem.Allocator, path: []const u8) []const u8 {
+        if (e.interned.getKey(path)) |k| return k;
+        const copy = e.pool.allocator().dupe(u8, path) catch return "";
+        e.interned.put(gpa, copy, {}) catch {};
+        return copy;
     }
 
     /// Drops what was read of the folders: read again as shown.
     pub fn forget(e: *State, gpa: std.mem.Allocator) void {
-        var it = e.kids.iterator();
-        while (it.next()) |x| {
-            gpa.free(x.key_ptr.*);
-            files.free(gpa, x.value_ptr.*);
-        }
+        var it = e.kids.valueIterator();
+        while (it.next()) |v| gpa.free(v.*);
         e.kids.clearRetainingCapacity();
+        e.dirs.clearRetainingCapacity();
     }
 
     /// What folder `rel` holds, read the first time it is asked for.
-    pub fn children(e: *State, a: *App, rel: []const u8) []const files.Entry {
+    pub fn children(e: *State, a: *App, rel: []const u8) []const []const u8 {
         if (e.kids.get(rel)) |k| return k;
+        const key = e.intern(a.gpa, rel);
         const list = files.list(a.gpa, a.io, e.root, rel, a.store.data.editor_hidden) catch &.{};
-        const key = a.gpa.dupe(u8, rel) catch return list;
-        e.kids.put(a.gpa, key, @constCast(list)) catch {
-            a.gpa.free(key);
-            return list;
+        defer files.free(a.gpa, list);
+        const paths = a.gpa.alloc([]const u8, list.len) catch return &.{};
+        for (list, paths) |x, *p| {
+            p.* = e.intern(a.gpa, x.path);
+            if (x.dir) e.dirs.put(a.gpa, p.*, {}) catch {};
+        }
+        e.kids.put(a.gpa, key, paths) catch {
+            a.gpa.free(paths);
+            return &.{};
         };
-        return list;
+        return paths;
     }
 
-    /// The flag the tree opens and closes folder `rel` by.
-    pub fn openFlag(e: *State, gpa: std.mem.Allocator, rel: []const u8) *bool {
-        if (e.opened.get(rel)) |f| return f;
-        const f = gpa.create(bool) catch unreachable;
-        f.* = false;
-        const key = gpa.dupe(u8, rel) catch unreachable;
-        e.opened.put(gpa, key, f) catch unreachable;
-        return f;
+    pub fn isDir(e: *const State, path: []const u8) bool {
+        return e.dirs.contains(path);
     }
 
-    /// The tree chose another item: keeps a copy of its key, as the
-    /// entries it points into are read again.
-    pub fn keepChosen(e: *State, gpa: std.mem.Allocator) void {
-        if (e.chosen_own) |own| if (own.ptr == e.chosen.ptr) return;
-        const copy = gpa.dupe(u8, e.chosen) catch return;
-        if (e.chosen_own) |own| gpa.free(own);
-        e.chosen_own = copy;
-        e.chosen = copy;
+    pub fn setOpen(e: *State, gpa: std.mem.Allocator, path: []const u8, open: bool) void {
+        e.outline.setOpen(gpa, e.intern(gpa, path), open);
+    }
+
+    /// The item chosen in the tree, "" for none.
+    pub fn chosen(e: *const State) []const u8 {
+        return e.outline.selected orelse "";
     }
 
     pub fn choose(e: *State, gpa: std.mem.Allocator, path: []const u8) void {
-        const copy = gpa.dupe(u8, path) catch return;
-        if (e.chosen_own) |own| gpa.free(own);
-        e.chosen_own = copy;
-        e.chosen = copy;
+        e.outline.selected = if (path.len == 0) null else e.intern(gpa, path);
     }
 
     pub fn current(e: *State) ?*Open {
@@ -122,17 +130,15 @@ pub const State = struct {
 
     /// Whether the chosen item is a folder (as the tree last read it).
     pub fn chosenIsDir(e: *State) bool {
-        if (e.chosen.len == 0) return false;
-        const kids = e.kids.get(files.parent(e.chosen)) orelse return false;
-        for (kids) |k| if (std.mem.eql(u8, k.path, e.chosen)) return k.dir;
-        return false;
+        return e.isDir(e.chosen());
     }
 
     /// The folder a new file goes in: the chosen folder, or the chosen
     /// file's.
     pub fn target(e: *State) []const u8 {
-        if (e.chosen.len == 0) return "";
-        return if (e.chosenIsDir()) e.chosen else files.parent(e.chosen);
+        const c = e.chosen();
+        if (c.len == 0) return "";
+        return if (e.chosenIsDir()) c else files.parent(c);
     }
 
     pub fn anyDirty(e: *const State) bool {
@@ -159,7 +165,7 @@ pub fn toggle(a: *App) void {
         a.editor = null;
     } else {
         const w = a.workspace() orelse return;
-        a.editor = .{ .root = a.gpa.dupe(u8, w.path) catch return };
+        a.editor = State.init(a.gpa, w.path) catch return;
         if (a.changes != null) @import("changes.zig").toggle(a);
     }
     a.redraw();
@@ -246,9 +252,9 @@ pub fn follow(a: *App) void {
 /// Starts typing a name: of a new file or folder, or the chosen item's.
 pub fn ask(a: *App, p: Prompt) void {
     const e = &(a.editor orelse return);
-    if (p == .rename and e.chosen.len == 0) return;
+    if (p == .rename and e.chosen().len == 0) return;
     e.prompt = p;
-    e.name.set(if (p == .rename) files.base(e.chosen) else "");
+    e.name.set(if (p == .rename) files.base(e.chosen()) else "");
     e.focus_name = true;
     e.err = null;
 }
@@ -261,20 +267,21 @@ pub fn submit(a: *App) void {
         e.err = files.describe(error.BadName);
         return;
     }
-    const dir = if (e.prompt == .rename) files.parent(e.chosen) else e.target();
+    const was_chosen = e.chosen();
+    const dir = if (e.prompt == .rename) files.parent(was_chosen) else e.target();
     const path = files.join(a.gpa, dir, n) catch return;
     defer a.gpa.free(path);
     const r = switch (e.prompt) {
         .none => return,
         .new_file, .new_dir => files.create(a.io, e.root, path, e.prompt == .new_dir),
-        .rename => files.rename(a.io, e.root, e.chosen, path),
+        .rename => files.rename(a.io, e.root, was_chosen, path),
     };
     r catch |err| {
         e.err = files.describe(err);
         return;
     };
-    if (e.prompt == .rename) movedTabs(a, e.chosen, path);
-    if (dir.len > 0) e.openFlag(a.gpa, dir).* = true;
+    if (e.prompt == .rename) movedTabs(a, was_chosen, path);
+    if (dir.len > 0) e.setOpen(a.gpa, dir, true);
     const was = e.prompt;
     e.prompt = .none;
     e.forget(a.gpa);
@@ -298,8 +305,9 @@ fn movedTabs(a: *App, from: []const u8, to: []const u8) void {
 /// Deletes the chosen item, as the dialog confirmed; its tabs close.
 pub fn deleteChosen(a: *App) void {
     const e = &(a.editor orelse return);
-    if (e.chosen.len == 0) return;
-    files.remove(a.io, e.root, e.chosen) catch |err| {
+    const doomed = e.chosen();
+    if (doomed.len == 0) return;
+    files.remove(a.io, e.root, doomed) catch |err| {
         e.err = files.describe(err);
         return;
     };
@@ -307,12 +315,10 @@ pub fn deleteChosen(a: *App) void {
     while (i > 0) {
         i -= 1;
         const p = e.tabs.items[i].path;
-        if (std.mem.startsWith(u8, p, e.chosen) and (p.len == e.chosen.len or p[e.chosen.len] == '/')) closeTab(a, i);
+        if (std.mem.startsWith(u8, p, doomed) and (p.len == doomed.len or p[doomed.len] == '/')) closeTab(a, i);
     }
-    const up = a.gpa.dupe(u8, files.parent(e.chosen)) catch return;
-    defer a.gpa.free(up);
     e.forget(a.gpa);
-    e.choose(a.gpa, up);
+    e.choose(a.gpa, files.parent(doomed));
 }
 
 /// The folder changed under the panel: read again.

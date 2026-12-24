@@ -15,7 +15,7 @@ pub fn draw(a: *App, c: *ui.Context) void {
     // Another folder chosen: the panel follows it, unless edits would be lost.
     if (a.workspace()) |w| if (!std.mem.eql(u8, w.path, e.root) and !e.anyDirty()) {
         ed.close(a);
-        a.editor = .{ .root = a.gpa.dupe(u8, w.path) catch return };
+        a.editor = ed.State.init(a.gpa, w.path) catch return;
         return draw(a, c);
     };
     if (c.shortcut(.{ .key = 's', .cmd = true })) if (e.current()) |o| ed.save(a, o);
@@ -43,9 +43,9 @@ fn bar(a: *App, c: *ui.Context, e: *ed.State) void {
     shell.clipped(c, files.base(e.root), .{ .size = 13, .color = t.gray_700 });
     if (k.iconButton(c, "file-plus", 15, "New file")) ed.ask(a, .new_file);
     if (k.iconButton(c, "folder-plus", 15, "New folder")) ed.ask(a, .new_dir);
-    if (e.chosen.len > 0) {
-        if (k.iconButton(c, "pencil", 14, c.print("Rename {s}", .{files.base(e.chosen)}))) ed.ask(a, .rename);
-        if (k.iconButton(c, "trash", 14, c.print("Delete {s}", .{files.base(e.chosen)}))) @import("dialogs.zig").ask(a, .delete_file);
+    if (e.chosen().len > 0) {
+        if (k.iconButton(c, "pencil", 14, c.print("Rename {s}", .{files.base(e.chosen())}))) ed.ask(a, .rename);
+        if (k.iconButton(c, "trash", 14, c.print("Delete {s}", .{files.base(e.chosen())}))) @import("dialogs.zig").ask(a, .delete_file);
     }
     if (k.iconButton(c, "refresh", 14, "Read the folder again")) ed.refresh(a);
     if (k.iconButton(c, "x", 15, "Close the editor")) ed.toggle(a);
@@ -61,42 +61,46 @@ fn side(a: *App, c: *ui.Context, e: *ed.State) void {
         defer r.end();
         ui.text(c, msg, .{ .size = 12, .color = t.red_900, .wrap = true });
     }
-    const list = ui.div(c).column().wFull().grow().h(0).px(6).py(6).scrollY();
-    defer list.end();
-    const was = e.chosen;
+    // An outline builds only the rows in view: a folder of thousands of
+    // files costs what a screenful does.
+    var p: Provider = .{ .a = a, .e = e };
+    const was = e.chosen();
     const by_key = c.input.key != null;
-    var tr = ui.tree(c, &e.chosen, .{ .row_height = 26, .indent = 14 });
-    branch(a, e, &tr, "");
-    const r = tr.end();
-    const moved = e.chosen.ptr != was.ptr;
-    if (moved) e.keepChosen(a.gpa);
-    if (e.chosen.len == 0) return;
-    if (e.chosenIsDir()) {
+    var rows = ui.outline([]const u8, c, &e.outline, e.children(a, ""), &p, .{ .row_height = 26, .indent = 14, .padding = .all(6) });
+    while (rows.next()) |r| {
+        const dir = e.isDir(r.item);
+        k.icon(c, if (dir) "folder" else "file", .{ .size = 13, .color = t.gray_700 });
+        shell.clipped(c, files.base(r.item), .{ .size = 13, .color = t.gray_1000 });
+    }
+    const res = rows.end();
+    const now = e.chosen();
+    if (now.len == 0) return;
+    const moved = now.ptr != was.ptr;
+    if (e.isDir(now)) {
         // A folder clicked opens or closes, as in an editor's sidebar;
         // the keys' Right and Left do it from the keyboard.
-        if ((moved and !by_key) or r.submitted) {
-            const o = e.openFlag(a.gpa, e.chosen);
-            o.* = !o.*;
-        }
-    } else if (moved or r.submitted) ed.openFile(a, e.chosen);
+        if ((moved and !by_key) or res.submitted) e.setOpen(a.gpa, now, !e.outline.isOpen(now));
+    } else if (moved or res.submitted) ed.openFile(a, now);
 }
 
-fn branch(a: *App, e: *ed.State, tr: *ui.Tree, rel: []const u8) void {
-    for (e.children(a, rel)) |x| {
-        if (x.dir) {
-            const o = e.openFlag(a.gpa, x.path);
-            if (tr.item(x.path, x.name(), o)) {
-                defer tr.endChildren();
-                branch(a, e, tr, x.path);
-            }
-        } else _ = tr.item(x.path, x.name(), null);
+/// The outline's children: a folder's paths, read as it opens. A folder
+/// not yet read has one stand-in, for its arrow; no row shows it.
+const Provider = struct {
+    a: *App,
+    e: *ed.State,
+    const stand_in: []const []const u8 = &.{""};
+
+    pub fn children(p: *Provider, item: []const u8) []const []const u8 {
+        if (!p.e.isDir(item)) return &.{};
+        if (!p.e.outline.isOpen(item) and !p.e.kids.contains(item)) return stand_in;
+        return p.e.children(p.a, item);
     }
-}
+};
 
 fn prompt(a: *App, c: *ui.Context, e: *ed.State) void {
     const wrap = ui.div(c).column().wFull().px(8).pt(8).gap(4);
     defer wrap.end();
-    const where = if (e.prompt == .rename) files.parent(e.chosen) else e.target();
+    const where = if (e.prompt == .rename) files.parent(e.chosen()) else e.target();
     const what = switch (e.prompt) {
         .new_file => "New file in",
         .new_dir => "New folder in",

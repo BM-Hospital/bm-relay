@@ -131,7 +131,7 @@ pub fn draw(a: *App, c: *ui.Context) void {
             const head = body(c);
             defer head.end();
             const e = &(a.editor orelse return);
-            title(c, c.print("Delete {s}?", .{@import("../app/files.zig").base(e.chosen)}));
+            title(c, c.print("Delete {s}?", .{@import("../app/files.zig").base(e.chosen())}));
             note(c, if (e.chosenIsDir()) "The folder and everything in it are deleted from disk. This can't be undone." else "The file is deleted from disk. This can't be undone.");
         },
         .discard_edits => |i| {
