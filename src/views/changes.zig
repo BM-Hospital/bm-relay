@@ -84,6 +84,10 @@ pub fn toggle(a: *App) void {
         c.deinit(a.gpa);
         a.changes = null;
     } else {
+        if (a.editor) |*e| {
+            if (e.anyDirty()) return a.toast("Save or close the edited files first");
+            @import("editor.zig").close(a);
+        }
         a.changes = .{};
         refresh(a);
     }

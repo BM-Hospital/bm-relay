@@ -109,6 +109,8 @@ pub const App = struct {
     storage: @import("storage.zig").State = .{},
     palette: palette.State = .{},
     changes: ?changes.State = null,
+    /// The editor panel, open on the folder.
+    editor: ?@import("../views/editor.zig").State = null,
     settings: settings.State = .{},
     bots: @import("../views/bots.zig").State = .{},
     /// The MCP server lead sessions hand work out through, once one needs it.
@@ -286,6 +288,7 @@ pub const App = struct {
         a.composer.deinit();
         a.menu_text.deinit(a.gpa);
         if (a.changes) |*c| c.deinit(a.gpa);
+        if (a.editor) |*e| e.deinit(a.gpa);
         a.settings.deinit(a.gpa);
         a.bots.deinit(a.gpa);
         a.palette.deinit(a.gpa);

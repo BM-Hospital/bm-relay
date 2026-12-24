@@ -567,6 +567,7 @@ pub fn header(a: *App, c: *ui.Context) void {
     ui.text(c, w.name, .{ .size = 13, .color = t.gray_900 });
     k.icon(c, "chevron-right", .{ .size = 12, .color = t.gray_600 });
     clipped(c, a.label(s), .{ .size = 13, .weight = .medium });
+    editorButton(a, c);
     repoButton(c, w);
     prButton(c, w);
     branches.button(a, c, w, .{ .menu = &a.menus.branch, .chars = 32, .height = 28 });
@@ -583,6 +584,19 @@ pub fn header(a: *App, c: *ui.Context) void {
         defer m.end();
         sessionItems(a, s, m);
     }
+}
+
+/// Opens the editor panel on the folder's files, or closes it.
+fn editorButton(a: *App, c: *ui.Context) void {
+    const on = a.editor != null;
+    const b = ui.div(c).row().h(28).px(10).gap(6).itemsCenter().rounded(6).border(t.alpha_400).hover(t.alpha_200).control();
+    if (on) _ = b.bg(t.alpha_200);
+    const hot = b.hovered() or on;
+    k.icon(c, "code", .{ .size = 14, .color = if (hot) t.gray_1000 else t.gray_900 });
+    ui.text(c, "Editor", .{ .size = 12, .weight = .medium, .color = if (hot) t.gray_1000 else t.gray_900 });
+    b.end();
+    ui.tooltip(c, b.interaction(), c.print("{s} the editor · {s}", .{ if (on) "Close" else "Open", ui.keys.label("⌘⇧E") }));
+    if (k.press(b)) @import("editor.zig").toggle(a);
 }
 
 /// The branch's pull request on GitHub, by its number, in its state's

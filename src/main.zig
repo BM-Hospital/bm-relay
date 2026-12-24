@@ -191,6 +191,7 @@ test {
     _ = @import("host/relay.zig");
     _ = @import("app/orchestra_test.zig");
     _ = @import("app/session_order.zig");
+    _ = @import("app/files.zig");
     _ = @import("views/bots.zig");
     _ = @import("views/bots_test.zig");
     _ = @import("views/changes.zig");
@@ -198,6 +199,7 @@ test {
     _ = @import("views/diff.zig");
     _ = @import("views/dialogs.zig");
     _ = @import("views/changes_test.zig");
+    _ = @import("views/editor_test.zig");
     _ = @import("views/timeline.zig");
     _ = @import("views/composer_menus.zig");
     _ = @import("views/timeline_test.zig");

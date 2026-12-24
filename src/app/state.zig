@@ -453,6 +453,10 @@ pub const Dialog = union(enum) {
     purge_storage,
     /// Deleting a branch with commits merged nowhere: which, `App.branch_doomed` says.
     delete_branch,
+    /// Deleting the editor's chosen file or folder from disk.
+    delete_file,
+    /// Closing an editor tab with unsaved edits: which.
+    discard_edits: usize,
 };
 
 test "a session loading again shows its turns until the replay is in" {

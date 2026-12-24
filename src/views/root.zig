@@ -86,14 +86,14 @@ fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {
     }
     const watched = agents.shown(a) != null;
     if (a.watch != null and !watched) a.watch = null;
-    if (watched or a.changes != null) {
+    if (watched or a.changes != null or a.editor != null) {
         resizeHandle(a, c);
         // The session keeps room for its composer.
         const room = c.size.w - (if (a.sidebar_open) a.sidebarWidth() else 0) - 16 - 560;
         const width = std.math.clamp(@min(a.changes_width, room), 320, 960);
         const p = ui.div(c).column().w(width).hFull().rounded(12).clip().bg(t.background_100).border(t.line).shadow(t.shadow_panel);
         defer p.end();
-        if (watched) agents.draw(a, c) else changes.draw(a, c);
+        if (watched) agents.draw(a, c) else if (a.editor != null) @import("editor.zig").draw(a, c) else changes.draw(a, c);
     }
 }
 
@@ -162,6 +162,7 @@ fn shortcuts(a: *App, c: *ui.Context) void {
     if (c.shortcut(.{ .key = 'k', .cmd = true })) palette.toggle(a);
     if (c.shortcut(.{ .key = ',', .cmd = true })) settings.open(a);
     if (c.shortcut(.{ .key = '\\', .cmd = true })) changes.toggle(a);
+    if (c.shortcut(.{ .key = 'e', .cmd = true, .shift = true })) @import("editor.zig").toggle(a);
     if (c.shortcut(.{ .key = 'o', .cmd = true })) sessions.openFolder(a);
     if (c.shortcut(.{ .key = 'b', .cmd = true })) a.sidebar_open = !a.sidebar_open;
     if (c.shortcut(.{ .key = '.', .cmd = true })) turns.stop(a);

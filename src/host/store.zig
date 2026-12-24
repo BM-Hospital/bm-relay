@@ -157,6 +157,19 @@ pub const Data = struct {
     text_size: f32 = 1,
     /// Rings round working folders' marks.
     motion: bool = true,
+    /// The editor panel: colors code by its language.
+    editor_highlight: bool = true,
+    editor_line_numbers: bool = true,
+    editor_wrap: bool = false,
+    /// Lines at each level of indentation.
+    editor_guides: bool = true,
+    editor_size: f32 = 13,
+    /// Spaces a level of indentation is, and a tab is as wide as.
+    editor_tab: u32 = 4,
+    /// Tab indents with a tab, not spaces.
+    editor_hard_tabs: bool = false,
+    /// The tree shows files whose names start with a dot.
+    editor_hidden: bool = false,
     /// Snow over the composer.
     snow: bool = true,
     /// The snow's colours, and the working ring's (`fx.Hue`).
