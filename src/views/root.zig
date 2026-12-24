@@ -25,6 +25,8 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("../design/fx.zig").use(.parse(a.store.data.snow_hue));
     shortcuts(a, c);
     if (a.anyRunning()) c.frameIn(1);
+    // The settings file, written a moment after it changed, off this thread.
+    if (a.store.tick()) |due| c.frameIn(due);
     turns.tick(a);
     @import("../app/orchestra.zig").tick(a);
 
