@@ -120,6 +120,9 @@ pub const App = struct {
     toasts: ui.Toasts = .{},
 
     sidebar_open: bool = true,
+    /// The sidebar's scrolling list, by id: the header's line shows once
+    /// it is scrolled.
+    side_list: u64 = 0,
     /// The sidebar's tab: plain chats, or Super Agent.
     side: state.Side = .chat,
     changes_width: f32 = 576,

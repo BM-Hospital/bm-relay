@@ -84,16 +84,21 @@ pub fn sidebar(a: *App, c: *ui.Context) void {
         k.logo(c, 20);
         ui.text(c, "BM Relay", .{ .size = 14, .weight = .semibold });
         ui.spacer(c);
+        sideTabs(a, c);
         toggleSidebar(a, c);
     }
-    rule(c);
-    const col = ui.div(c).column().wFull().grow().h(0).px(8).pt(8).pb(8);
+    // The line under the header only once the list is scrolled under it,
+    // as Claude's sidebar: at the top, nothing to set apart.
+    const under = (c.scroll.get(a.side_list) orelse 0) > 0.5;
+    ui.div(c).wFull().h(1).bg(if (under) t.line else t.line.alpha(0)).end();
+    const col = ui.div(c).column().wFull().grow().h(0).px(8).pb(8);
     defer col.end();
-    sideTabs(a, c);
-    nav(a, c);
     {
-        const list = ui.div(c).column().wFull().grow().h(0).pr(6).scrollY();
+        // The actions and the folders scroll as one.
+        const list = ui.div(c).column().wFull().grow().h(0).pr(6).pt(4).scrollY();
         defer list.end();
+        a.side_list = c.node(list.index).id;
+        nav(a, c);
         for (a.workspaces.items, 0..) |w, wi| group(a, c, w, wi);
         if (a.workspaces.items.len == 0) noWorkspaces(c) else addFolderRow(a, c);
     }
@@ -116,17 +121,20 @@ fn navRow(c: *ui.Context, name: []const u8, label: []const u8, keys: []const u8,
 }
 
 /// Chat, as it always was, and Super Agent: lead sessions handing tasks to
-/// the other agents, and the agents and bots themselves.
+/// the other agents, and the agents and bots themselves. Two icons in the
+/// header, as Claude's chat and code, each named by its tooltip.
 fn sideTabs(a: *App, c: *ui.Context) void {
-    const bar = ui.div(c).row().wFull().h(32).p(3).gap(3).rounded(8).bg(t.alpha_100).border(t.line);
+    const bar = ui.div(c).row().h(28).p(2).gap(2).rounded(7).bg(t.alpha_100).border(t.line);
     defer bar.end();
     inline for (.{ .{ state.Side.chat, "Chat", "message" }, .{ state.Side.super, "Super Agent", "users" } }) |x| {
         const on = a.side == x[0];
-        const seg = ui.div(c).row().grow().w(0).hFull().gap(6).center().rounded(6).control();
+        const seg = ui.div(c).w(28).hFull().center().rounded(5).control();
         if (on) _ = seg.bg(t.background_100).border(t.alpha_300) else _ = seg.hover(t.alpha_200);
-        k.icon(c, x[2], .{ .size = 13, .color = if (on) (if (x[0] == .super) t.pink_900 else t.gray_1000) else t.gray_700 });
-        ui.text(c, x[1], .{ .size = 12, .weight = if (on) .semibold else .medium, .color = if (on) t.gray_1000 else t.gray_700 });
+        k.icon(c, x[2], .{ .size = 14, .color = if (on) (if (x[0] == .super) t.pink_900 else t.gray_1000) else t.gray_700 });
         seg.end();
+        const it = seg.interaction();
+        c.describe(it.id, .{ .role = .tab, .label = x[1], .selected = on });
+        ui.tooltip(c, it, x[1]);
         if (seg.hovered()) c.cursor = .hand;
         if (k.press(seg)) sessions.switchSide(a, x[0]);
     }
