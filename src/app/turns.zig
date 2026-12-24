@@ -327,7 +327,7 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
     a.store.save();
     a.settings.clearSkipped(a.gpa);
     s.setError(null);
-    s.updated = a.now();
+    sessions.touched(a, s);
 
     conn.request("session/prompt", .{ .sessionId = id, .prompt = json.Value{ .array = blocks } }, .{ .ctx = Op.make(a, s), .func = prompted });
     a.redraw();
@@ -366,6 +366,11 @@ fn prompted(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
         .ok => |v| if (std.mem.eql(u8, json.strOr(v, "stopReason", "end_turn"), "cancelled")) .stopped else .done,
     });
     if (a.workspaceOf(s)) |ws| sessions.refreshStatus(a, ws);
+    // Its answer is its last update: to the top of its folder, then and
+    // when the app opens again.
+    sessions.touched(a, s);
+    if (s.id) |id| if (a.workspaceOf(s)) |ws| a.store.putSession(.{ .id = id, .agent = s.agent, .cwd = ws.path, .updated = s.updated });
+    a.store.save();
     snapshot(a, s, true);
     if (finished or s.send_after_stop) {
         s.send_after_stop = false;

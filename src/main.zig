@@ -190,6 +190,7 @@ test {
     _ = @import("host/agent_check.zig");
     _ = @import("host/relay.zig");
     _ = @import("app/orchestra_test.zig");
+    _ = @import("app/session_order.zig");
     _ = @import("views/bots.zig");
     _ = @import("views/bots_test.zig");
     _ = @import("views/changes.zig");
