@@ -238,7 +238,8 @@ fn transcriptCase(code: usize, out: usize, logs_open: bool) !void {
         const t0 = nowNs();
         a.active = s;
         tester.frame();
-        std.debug.print("transcript ({d} code lines, {d}-line logs {s}): opened, first frame {d:.1} ms\n", .{ code, out, if (logs_open) "open" else "shut", ms(t0) });
+        const x = tester.ctx.stats;
+        std.debug.print("transcript ({d} code lines, {d}-line logs {s}): opened, first frame {d:.1} ms (build {d:.1} layout {d:.1} paint {d:.1})\n", .{ code, out, if (logs_open) "open" else "shut", ms(t0), x.build_ms, x.layout_ms, x.paint_ms });
     }
     for (0..3) |_| tester.frame();
     {
