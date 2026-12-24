@@ -74,7 +74,10 @@ pub fn iconButton(c: *ui.Context, name: []const u8, size: f32, tip: ?[]const u8)
     _ = b.hover(t.alpha_200);
     icon(c, name, .{ .size = size, .color = if (hot) t.gray_1000 else t.gray_900 });
     b.end();
-    if (tip) |s| ui.tooltip(c, b.interaction(), s);
+    if (tip) |s| {
+        c.describe(b.interaction().id, .{ .role = .button, .label = s });
+        ui.tooltip(c, b.interaction(), s);
+    }
     return press(b);
 }
 

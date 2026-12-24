@@ -19,7 +19,8 @@ pub fn draw(a: *App, c: *ui.Context) void {
         return draw(a, c);
     };
     if (c.shortcut(.{ .key = 's', .cmd = true })) if (e.current()) |o| ed.save(a, o);
-    bar(a, c, e);
+    // Closed from its bar: its state is gone, nothing more to draw of it.
+    if (bar(a, c, e)) return;
     ui.div(c).wFull().h(1).bg(t.line).end();
     const body = ui.div(c).row().wFull().grow().h(0);
     defer body.end();
@@ -27,14 +28,18 @@ pub fn draw(a: *App, c: *ui.Context) void {
     ui.div(c).w(1).hFull().bg(t.line).end();
     const main = ui.div(c).column().grow().w(0).hFull();
     defer main.end();
-    if (e.current()) |o| {
+    if (e.current() != null) {
         tabs(a, c, e);
-        ui.div(c).wFull().h(1).bg(t.line).end();
-        editor(a, c, o);
+        // Looked up again: the tab shown may have closed in its strip.
+        if (e.current()) |o| {
+            ui.div(c).wFull().h(1).bg(t.line).end();
+            editor(a, c, o);
+        } else empty(c, e);
     } else empty(c, e);
 }
 
-fn bar(a: *App, c: *ui.Context, e: *ed.State) void {
+/// The panel's bar; true when it closed the panel, its state freed.
+fn bar(a: *App, c: *ui.Context, e: *ed.State) bool {
     const b = ui.div(c).row().wFull().h(shell.header_h).pl(16).pr(8).gap(4).itemsCenter();
     defer b.end();
     k.icon(c, "code", .{ .size = 15, .color = t.gray_900 });
@@ -48,7 +53,11 @@ fn bar(a: *App, c: *ui.Context, e: *ed.State) void {
         if (k.iconButton(c, "trash", 14, c.print("Delete {s}", .{files.base(e.chosen())}))) @import("dialogs.zig").ask(a, .delete_file);
     }
     if (k.iconButton(c, "refresh", 14, "Read the folder again")) ed.refresh(a);
-    if (k.iconButton(c, "x", 15, "Close the editor")) ed.toggle(a);
+    if (k.iconButton(c, "x", 15, "Close the editor")) {
+        ed.toggle(a);
+        return a.editor == null;
+    }
+    return false;
 }
 
 /// The tree, and the name being typed above it.
@@ -143,6 +152,7 @@ fn tabs(a: *App, c: *ui.Context, e: *ed.State) void {
                 ui.div(c).w(7).h(7).rounded(4).bg(t.gray_900).end();
             } else if (hot or on) k.icon(c, "x", .{ .size = 11, .color = t.gray_900 });
             x.end();
+            c.describe(x.interaction().id, .{ .role = .button, .label = c.print("Close {s}", .{o.name()}) });
             ui.tooltip(c, x.interaction(), if (o.dirty()) "Unsaved · Close" else "Close");
             tab.end();
             ui.tooltip(c, tab.interaction(), o.path);

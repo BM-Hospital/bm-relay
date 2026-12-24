@@ -180,7 +180,7 @@ fn shows(a: *App, s: *Session, index: usize, turn: *const Turn, width: f32) stru
 fn tail(a: *App, c: *ui.Context, s: *Session, dimmed: bool) void {
     const items = s.thread.turns.items;
     if (items.len == 0) {
-        if (s.opening) loading(c, "Opening the session…") else if (!s.loaded) loading(c, "Loading…");
+        if (s.opening) loading(c, openingText(a, c, s)) else if (!s.loaded) loading(c, "Loading…");
     }
     if (dimmed) {
         if (s.permission != null) ui.text(c, "Waiting on your answer. Click to work in this one.", .{ .size = 13, .color = t.amber_700 });
@@ -220,6 +220,22 @@ fn taskAsks(a: *App, c: *ui.Context, s: *Session) void {
         }
         prompts.permission(a, c, child, p);
     }
+}
+
+/// What the opening waits on, and for how long once it is more than a
+/// moment: the agent starting, or the agent reading the session (a long
+/// one is read whole before any of it comes).
+fn openingText(a: *App, c: *ui.Context, s: *const Session) []const u8 {
+    const name = a.agentName(s.agent);
+    const what = switch (s.opening_step) {
+        .starting => c.print("Starting {s}…", .{name}),
+        .reading => c.print("{s} is reading the session…", .{name}),
+    };
+    if (s.opening_since == 0) return what;
+    const secs = @divTrunc(a.now() - s.opening_since, 1000);
+    c.frameIn(1);
+    if (secs < 3) return what;
+    return c.print("{s} {d}s", .{ what, secs });
 }
 
 fn loading(c: *ui.Context, what: []const u8) void {

@@ -82,6 +82,8 @@ pub fn connect(a: *App, s: *Session, ws: *Workspace, open: Open) void {
     };
     s.conn = conn;
     s.opening = true;
+    s.opening_since = a.now();
+    s.opening_step = .starting;
     // A new session's options are those the agent offered last time: its
     // models show, and can be picked, while the agent starts.
     if (open == .new) showOptions(a, s);
@@ -243,6 +245,7 @@ fn greeted(a: *App, conn: *rpc.Conn, op: *Op, s: *Session) void {
             }
             if (op.keep_turns) replayInto(a, s);
             op.keep_turns = false;
+            s.opening_step = .reading;
             conn.request("session/load", .{ .sessionId = id, .cwd = s.cwd orelse ws.path, .mcpServers = servers }, .{ .ctx = op, .func = opened });
         },
         .new => {
@@ -391,6 +394,7 @@ fn resumed(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
     defer arena.deinit();
     op.keep_turns = false;
     replayInto(a, s);
+    s.opening_step = .reading;
     conn.request("session/load", .{ .sessionId = id, .cwd = s.cwd orelse ws.path, .mcpServers = mcpServers(a, arena.allocator(), s) }, .{ .ctx = op, .func = opened });
 }
 
