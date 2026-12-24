@@ -117,7 +117,7 @@ test "perf: the editor, a wide folder and a long file" {
     try folder(gpa, tmp.dir, 3000, 50_000);
     const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(root);
-    const a = try ct.makeApp(gpa, &env);
+    const a = try makeApp(gpa, &env);
     defer ct.freeApp(a);
     a.workspaces.items[0].destroy();
     a.workspaces.items[0] = state.Workspace.create(gpa, root);
@@ -199,7 +199,7 @@ test "memory: the editor opened and closed holds nothing after" {
     try folder(std.testing.allocator, tmp.dir, 200, 2000);
     const root = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
     defer std.testing.allocator.free(root);
-    const a = try ct.makeApp(gpa, &env);
+    const a = try makeApp(gpa, &env);
     defer ct.freeApp(a);
     a.workspaces.items[0].destroy();
     a.workspaces.items[0] = state.Workspace.create(gpa, root);
@@ -239,4 +239,14 @@ test "memory: the editor opened and closed holds nothing after" {
     // The first rounds warm caches; past them, nothing grows round by round.
     std.debug.print("editor memory, live after each round (bytes): {any} peak={d}\n", .{ after, counting.peak });
     try std.testing.expect(after[after.len - 1] <= after[3] + 4096);
+}
+
+/// The system's app: the window reads only whether it shows dark (Windows).
+var system: @import("myzig").App = undefined;
+
+fn makeApp(gpa: std.mem.Allocator, env: *std.process.Environ.Map) !*App {
+    const a = try ct.makeApp(gpa, env);
+    if (@hasField(@import("myzig").App, "dark")) system.dark = true;
+    a.app = &system;
+    return a;
 }

@@ -83,7 +83,7 @@ test "perf: large sources in the editor" {
     try bigFiles(gpa, tmp.dir);
     const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(root);
-    const a = try ct.makeApp(gpa, &env);
+    const a = try makeApp(gpa, &env);
     defer ct.freeApp(a);
     useFolder(a, gpa, root);
     var h: Win = .{ .a = a };
@@ -223,7 +223,7 @@ fn transcriptCase(code: usize, out: usize, logs_open: bool) !void {
     const gpa = std.testing.allocator;
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
-    const a = try ct.makeApp(gpa, &env);
+    const a = try makeApp(gpa, &env);
     defer ct.freeApp(a);
     const s = try codeSession(a, code, out);
     if (!logs_open) s.expanded.clearRetainingCapacity();
@@ -280,7 +280,7 @@ test "perf: memory over rounds of large files" {
     try bigFiles(std.testing.allocator, tmp.dir);
     const root = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
     defer std.testing.allocator.free(root);
-    const a = try ct.makeApp(gpa, &env);
+    const a = try makeApp(gpa, &env);
     defer ct.freeApp(a);
     useFolder(a, gpa, root);
     var h: Win = .{ .a = a };
@@ -318,7 +318,7 @@ test "perf: memory over rounds of large sessions" {
     const gpa = counting.allocator();
     var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
-    const a = try ct.makeApp(gpa, &env);
+    const a = try makeApp(gpa, &env);
     defer ct.freeApp(a);
     var h: Win = .{ .a = a };
     var tester: ui.Tester = undefined;
@@ -346,4 +346,14 @@ test "perf: memory over rounds of large sessions" {
     std.debug.print("memory: code session shown {d:.1} MB; after each close (bytes) {any}\n", .{ @as(f64, @floatFromInt(shown_peak)) / 1e6, sessions });
     const early = @max(sessions[1], @max(sessions[2], sessions[3]));
     for (sessions[4..]) |x| try std.testing.expect(x <= early + early / 10);
+}
+
+/// The system's app: the window reads only whether it shows dark (Windows).
+var system: @import("myzig").App = undefined;
+
+fn makeApp(gpa: std.mem.Allocator, env: *std.process.Environ.Map) !*App {
+    const a = try ct.makeApp(gpa, env);
+    if (@hasField(@import("myzig").App, "dark")) system.dark = true;
+    a.app = &system;
+    return a;
 }
