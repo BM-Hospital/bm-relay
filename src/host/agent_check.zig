@@ -28,19 +28,25 @@ pub fn check(ar: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map,
 /// Whether `name` is a program: a path that exists, or a name found in a
 /// folder of the PATH (on Windows, with the endings it runs).
 pub fn onPath(ar: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, name: []const u8) bool {
-    const cwd = Io.Dir.cwd();
-    if (std.mem.indexOfAny(u8, name, "/\\") != null) return exists(io, cwd, name);
-    const path = env.get("PATH") orelse env.get("Path") orelse return false;
     const ends: []const []const u8 = if (builtin.os.tag == .windows) &.{ "", ".exe", ".cmd", ".bat", ".ps1" } else &.{""};
+    return which(ar, io, env, name, ends) != null;
+}
+
+/// Where program `name` is: the path itself when it has folders, else the
+/// first folder of the PATH holding it with one of `ends`, in `ar`'s memory.
+pub fn which(ar: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, name: []const u8, ends: []const []const u8) ?[]const u8 {
+    const cwd = Io.Dir.cwd();
+    if (std.mem.indexOfAny(u8, name, "/\\") != null) return if (exists(io, cwd, name)) name else null;
+    const path = env.get("PATH") orelse env.get("Path") orelse return null;
     var it = std.mem.splitScalar(u8, path, std.fs.path.delimiter);
     while (it.next()) |dir| {
         if (dir.len == 0) continue;
         for (ends) |end| {
             const full = std.fmt.allocPrint(ar, "{s}{c}{s}{s}", .{ dir, std.fs.path.sep, name, end }) catch continue;
-            if (exists(io, cwd, full)) return true;
+            if (exists(io, cwd, full)) return full;
         }
     }
-    return false;
+    return null;
 }
 
 fn exists(io: Io, dir: Io.Dir, path: []const u8) bool {
@@ -117,4 +123,25 @@ test "a program is found on the PATH, and one that is not is missing" {
     try std.testing.expectEqual(Readiness.sign_in, check(ar, io, &env, "codex", &.{"myagent"}));
     (try tmp.dir.createFile(io, "auth.json", .{})).close(io);
     try std.testing.expectEqual(Readiness.ready, check(ar, io, &env, "codex", &.{"myagent"}));
+}
+
+test "a program found on the PATH, with its folder" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "claude", .data = "" });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const path = try std.fmt.allocPrint(gpa, "/nowhere{c}{s}", .{ std.fs.path.delimiter, dir });
+    defer gpa.free(path);
+    try env.put("PATH", path);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const found = which(arena.allocator(), io, &env, "claude", &.{""}).?;
+    try std.testing.expect(std.mem.startsWith(u8, found, dir));
+    try std.testing.expect(std.mem.endsWith(u8, found, "claude"));
+    try std.testing.expect(which(arena.allocator(), io, &env, "codex", &.{""}) == null);
 }

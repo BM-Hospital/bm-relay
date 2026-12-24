@@ -124,6 +124,10 @@ pub const Data = struct {
     bots: []const Bot = &.{},
     mcp: []const Mcp = &.{},
     models: []const Models = &.{},
+    /// Claude Code's adapter runs the Claude Code installed here (`claude`
+    /// on the PATH) rather than the copy it ships with: its models are those
+    /// of the Claude Code updated last.
+    claude_cli: bool = true,
     /// Each agent's options as its last new session offered them (the JSON
     /// of `session/new`'s result): the composer shows them before a session
     /// exists, which is at the first prompt.
@@ -513,6 +517,17 @@ pub const Store = struct {
             if (!std.mem.eql(u8, k, key)) out.append(s.a(), k) catch {};
         }
         s.data.recent_models = out.items;
+    }
+
+    /// Forgets the models and options agent `agent_id` offered: its next
+    /// session lists them anew.
+    pub fn forgetModels(s: *Store, agent_id: []const u8) void {
+        var out: std.ArrayList(Models) = .empty;
+        for (s.data.models) |m| if (!std.mem.eql(u8, m.agent, agent_id)) out.append(s.a(), m) catch return;
+        s.data.models = out.items;
+        var opts: std.ArrayList(KV) = .empty;
+        for (s.data.agent_options) |kv| if (!std.mem.eql(u8, kv.key, agent_id)) opts.append(s.a(), kv) catch return;
+        s.data.agent_options = opts.items;
     }
 
     pub fn models(s: *const Store, agent_id: []const u8) ?*const Models {

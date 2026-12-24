@@ -57,6 +57,14 @@ pub fn draw(a: *App, c: *ui.Context) void {
             defer h.end();
             ui.text(c, ag.name, .{ .size = 13, .weight = .medium });
             if (std.mem.eql(u8, a.store.data.agent, ag.id)) comp.pill(c, "Default", t.blue_900);
+            ui.spacer(c);
+            if (comp.textButton(c, "Refresh")) {
+                const n = @import("../../app/agent.zig").refreshModels(a, ag.id);
+                a.settings.setNote(a.gpa, if (n > 0)
+                    c.print("{s} is starting again to list its models.", .{ag.name})
+                else
+                    c.print("{s}'s next session lists its models anew.", .{ag.name}), false);
+            }
         }
         const card = rows.card(c);
         defer card.end();
@@ -67,6 +75,7 @@ pub fn draw(a: *App, c: *ui.Context) void {
         }
     }
     if (!any) rows.footnote(c, "Every agent is off. Turn one on in Agents.");
+    rows.footnote(c, "The models come from each agent. A new one shows once the agent knows it: for Claude Code, update `claude`, then Refresh (with “Use the installed Claude Code” on in Agents). Refresh fetches a newer adapter too, when npm has one, and restarts the agent's idle sessions.");
     if (a.active) |s| {
         var buf: [128]u8 = undefined;
         if (s.option("model")) |m| rows.footnote(c, c.print("The session open now runs {s} on {s}.", .{ a.agentName(s.agent), format.modelName(&buf, m.current, nameFromOption(m)) }));

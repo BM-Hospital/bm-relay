@@ -43,6 +43,17 @@ pub fn draw(a: *App, c: *ui.Context) void {
             a.settings.setNote(a.gpa, "The agents are back as the app ships them.", false);
         }
     }
+    {
+        const card = rows.card(c);
+        defer card.end();
+        const r = rows.row(c);
+        defer r.end();
+        rows.rowText(c, "Use the installed Claude Code", "Claude Code's adapter runs `claude` from this computer, so its models and fixes come as you update it. Off: the copy the adapter ships, as old as the adapter");
+        if (rows.segments(c, &.{ "On", "Off" }, if (a.store.data.claude_cli) 0 else 1)) |i| if ((i == 0) != a.store.data.claude_cli) {
+            a.store.data.claude_cli = i == 0;
+            a.store.save();
+        };
+    }
     rows.footnote(c, "Each agent signs in with its own command line, once: run `claude` and sign in for Claude Code, `codex login` for Codex, `gemini` for Gemini CLI; pi uses the providers set up in `pi` itself (`pi auth`), OpenCode those of `opencode auth`. Agents started with npx need Node.js. A change applies to sessions started after it.");
 }
 

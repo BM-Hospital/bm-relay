@@ -114,9 +114,48 @@ fn start(a: *App, dir: []const u8, command: []const []const u8) Started {
     defer arena.deinit();
     const argv = npx.direct(arena.allocator(), a.io, a.env, command) orelse command;
     npx.check(a.gpa, a.io, a.env, command);
-    const conn = rpc.Conn.start(a.gpa, a.io, .{ .argv = argv, .cwd = dir, .env = a.env }, .{ .ctx = a, .message = onMessage, .exited = onExited }) catch |e|
+    var with_cli = cliEnv(a, arena.allocator(), command);
+    const env = if (with_cli) |*m| m else a.env;
+    const conn = rpc.Conn.start(a.gpa, a.io, .{ .argv = argv, .cwd = dir, .env = env }, .{ .ctx = a, .message = onMessage, .exited = onExited }) catch |e|
         return .{ .failed = .{ .exe = a.print("{s}", .{argv[0]}), .err = e } };
     return .{ .conn = conn };
+}
+
+/// The environment Claude Code's adapter starts in when it is to run the
+/// Claude Code installed here: CLAUDE_CODE_EXECUTABLE naming it. Without it
+/// the adapter runs the copy its SDK ships, whose models are those of the
+/// day the adapter was released, however often `claude` was updated since.
+/// Null when the adapter runs its own: set so, or no `claude` found, or
+/// the variable set already.
+fn cliEnv(a: *App, ar: std.mem.Allocator, command: []const []const u8) ?std.process.Environ.Map {
+    if (!runsClaudeCode(command) or !a.store.data.claude_cli) return null;
+    if (a.env.get("CLAUDE_CODE_EXECUTABLE") != null) return null;
+    const check = @import("../host/agent_check.zig");
+    // On Windows, the native claude.exe, else npm's claude.cmd (the
+    // adapter finds the exe it runs); never npm's sh script beside them.
+    const ends: []const []const u8 = if (@import("builtin").os.tag == .windows) &.{ ".exe", ".cmd" } else &.{""};
+    const exe = check.which(ar, a.io, a.env, "claude", ends) orelse return null;
+    var m = a.env.clone(ar) catch return null;
+    m.put("CLAUDE_CODE_EXECUTABLE", exe) catch return null;
+    return m;
+}
+
+/// Lists agent `agent_id`'s models anew: what it offered before is
+/// forgotten, its adapter (started by npx) is fetched again if npm has a
+/// newer one, and its idle sessions start a new process, which lists them.
+/// Returns how many sessions did.
+pub fn refreshModels(a: *App, agent_id: []const u8) usize {
+    a.store.forgetModels(agent_id);
+    a.store.save();
+    if (a.store.agent(agent_id)) |prof| npx.refresh(prof.command);
+    if (a.spare) |sp| if (std.mem.eql(u8, sp.agent, agent_id)) drop(a, true);
+    var n: usize = 0;
+    for (a.workspaces.items) |w| for (w.sessions.items) |s| {
+        if (!std.mem.eql(u8, s.agent, agent_id) or s.conn == null or s.thread.running()) continue;
+        reload(a, s);
+        n += 1;
+    };
+    return n;
 }
 
 /// Greets an agent's process: `initialize`, answered to `cb`.
