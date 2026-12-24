@@ -127,6 +127,21 @@ pub fn draw(a: *App, c: *ui.Context) void {
             title(c, c.print("Delete {s} anyway?", .{name}));
             note(c, "git says its commits are not merged into the current branch or its upstream. Deleted, only git's reflog keeps them, for a while. No files change.");
         },
+        .delete_file => {
+            const head = body(c);
+            defer head.end();
+            const e = &(a.editor orelse return);
+            title(c, c.print("Delete {s}?", .{@import("../app/files.zig").base(e.chosen())}));
+            note(c, if (e.chosenIsDir()) "The folder and everything in it are deleted from disk. This can't be undone." else "The file is deleted from disk. This can't be undone.");
+        },
+        .discard_edits => |i| {
+            const head = body(c);
+            defer head.end();
+            const e = &(a.editor orelse return);
+            const name = if (i < e.tabs.items.len) e.tabs.items[i].name() else "this file";
+            title(c, c.print("Close {s} without saving?", .{name}));
+            note(c, "Your edits to it are lost.");
+        },
         .delete_history => {
             const head = body(c);
             defer head.end();
@@ -155,7 +170,8 @@ pub fn draw(a: *App, c: *ui.Context) void {
             .discard => k.dangerButton(c, "Discard"),
             .full_access => k.primaryButton(c, "Switch", "⏎"),
             .remove_folder => k.dangerButton(c, "Remove folder"),
-            .delete, .delete_saved, .delete_history, .purge_storage, .delete_branch => k.dangerButton(c, "Delete"),
+            .discard_edits => k.dangerButton(c, "Don't save"),
+            .delete, .delete_saved, .delete_history, .purge_storage, .delete_branch, .delete_file => k.dangerButton(c, "Delete"),
         };
         if (ok) confirm = true;
     }
@@ -179,6 +195,8 @@ fn run(a: *App, which: state.Dialog) void {
         .delete_history => @import("../app/history.zig").deleteDoomed(a),
         .purge_storage => @import("../app/storage.zig").run(a),
         .delete_branch => @import("branches.zig").deleteDoomed(a),
+        .delete_file => @import("editor.zig").deleteChosen(a),
+        .discard_edits => |i| @import("editor.zig").closeTab(a, i),
     }
     a.redraw();
 }

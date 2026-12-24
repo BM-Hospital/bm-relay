@@ -157,6 +157,19 @@ pub const Data = struct {
     text_size: f32 = 1,
     /// Rings round working folders' marks.
     motion: bool = true,
+    /// The editor panel: colors code by its language.
+    editor_highlight: bool = true,
+    editor_line_numbers: bool = true,
+    editor_wrap: bool = false,
+    /// Lines at each level of indentation.
+    editor_guides: bool = true,
+    editor_size: f32 = 13,
+    /// Spaces a level of indentation is, and a tab is as wide as.
+    editor_tab: u32 = 4,
+    /// Tab indents with a tab, not spaces.
+    editor_hard_tabs: bool = false,
+    /// The tree shows files whose names start with a dot.
+    editor_hidden: bool = false,
     /// Snow over the composer.
     snow: bool = true,
     /// The snow's colours, and the working ring's (`fx.Hue`).
@@ -182,18 +195,33 @@ const retired = [_]struct { id: []const u8, command: []const []const u8 }{
     .{ .id = "codex", .command = &.{ "npx", "-y", "@zed-industries/codex-acp" } },
 };
 
+fn nowMs(io: Io) i64 {
+    return @intCast(@divTrunc(std.Io.Clock.awake.now(io).toNanoseconds(), std.time.ns_per_ms));
+}
+
 pub const Store = struct {
     gpa: std.mem.Allocator,
     io: Io,
     arena: std.heap.ArenaAllocator,
     path: ?[]const u8,
     data: Data = .{},
+    /// Changed since the file was last written, and since when (ms).
+    dirty: bool = false,
+    dirty_at: i64 = 0,
+    /// A write is under way on its own thread.
+    writing: std.atomic.Value(bool) = .init(false),
+
+    /// How long changes gather before the file is written: a turn's end,
+    /// a title and a model picked in a moment are one write.
+    pub const delay_ms = 400;
 
     pub fn init(gpa: std.mem.Allocator, io: Io, path: ?[]const u8) Store {
         return .{ .gpa = gpa, .io = io, .arena = .init(gpa), .path = path };
     }
 
+    /// Writes what is left to write, at once.
     pub fn deinit(s: *Store) void {
+        s.flush();
         s.arena.deinit();
     }
 
@@ -237,15 +265,98 @@ pub const Store = struct {
         s.data.known_agents = ids;
     }
 
+    /// Marks the file to be written: `tick` writes it a moment later, off
+    /// the window's thread, as one write for every change made meanwhile.
     pub fn save(s: *Store) void {
+        if (s.path == null or s.dirty) return;
+        s.dirty = true;
+        s.dirty_at = nowMs(s.io);
+    }
+
+    /// Each frame: writes the file once its changes have gathered. The
+    /// seconds until it is due, for a frame then; null with nothing to write.
+    pub fn tick(s: *Store) ?f32 {
+        if (!s.dirty) return null;
+        const left = delay_ms - (nowMs(s.io) - s.dirty_at);
+        if (left > 0) return @as(f32, @floatFromInt(left)) / 1000;
+        // The last write still going: the next frame looks again.
+        if (s.writing.load(.acquire)) return 0.05;
+        s.write(false);
+        return null;
+    }
+
+    /// Writes what is left to write, now, on this thread (at quitting).
+    pub fn flush(s: *Store) void {
+        while (s.writing.load(.acquire)) s.io.sleep(.fromMilliseconds(1), .awake) catch {};
+        if (s.dirty) s.write(true);
+    }
+
+    fn write(s: *Store, here: bool) void {
         const path = s.path orelse return;
+        s.dirty = false;
+        // Read on this thread: the data changes here.
         const text = std.json.Stringify.valueAlloc(s.gpa, s.data, .{ .whitespace = .indent_2 }) catch return;
-        defer s.gpa.free(text);
-        if (std.fs.path.dirname(path)) |dir| std.Io.Dir.cwd().createDirPath(s.io, dir) catch {};
-        std.Io.Dir.cwd().writeFile(s.io, .{ .sub_path = path, .data = text }) catch |e| std.log.warn("save {s}: {s}", .{ path, @errorName(e) });
         // A long run leaves old slices behind: start again from the file.
         if (s.arena.queryCapacity() > 4 << 20) s.compact(text);
+        if (!here) if (Write.start(s, path, text)) return;
+        defer s.gpa.free(text);
+        writeFile(s.io, path, text);
     }
+
+    /// The file written whole: into a file beside it, then put in its
+    /// place, so a crash halfway leaves the last one.
+    fn writeFile(io: Io, path: []const u8, text: []const u8) void {
+        const cwd = std.Io.Dir.cwd();
+        if (std.fs.path.dirname(path)) |dir| cwd.createDirPath(io, dir) catch {};
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const tmp = std.fmt.bufPrint(&buf, "{s}.tmp", .{path}) catch path;
+        cwd.writeFile(io, .{ .sub_path = tmp, .data = text }) catch |e| {
+            std.log.warn("save {s}: {s}", .{ path, @errorName(e) });
+            return;
+        };
+        if (tmp.ptr == path.ptr) return;
+        std.Io.Dir.rename(cwd, tmp, cwd, path, io) catch {
+            // Not put in its place (a reader holding it, on Windows):
+            // written over.
+            cwd.writeFile(io, .{ .sub_path = path, .data = text }) catch |e| std.log.warn("save {s}: {s}", .{ path, @errorName(e) });
+            cwd.deleteFile(io, tmp) catch {};
+        };
+    }
+
+    /// A write on its own thread: the text and path are its own.
+    const Write = struct {
+        gpa: std.mem.Allocator,
+        io: Io,
+        path: []u8,
+        text: []u8,
+        done: *std.atomic.Value(bool),
+
+        fn start(s: *Store, path: []const u8, text: []u8) bool {
+            const w = s.gpa.create(Write) catch return false;
+            w.* = .{ .gpa = s.gpa, .io = s.io, .path = s.gpa.dupe(u8, path) catch {
+                s.gpa.destroy(w);
+                return false;
+            }, .text = text, .done = &s.writing };
+            s.writing.store(true, .release);
+            const th = std.Thread.spawn(.{ .stack_size = 1 << 20 }, run, .{w}) catch {
+                s.writing.store(false, .release);
+                s.gpa.free(w.path);
+                s.gpa.destroy(w);
+                return false;
+            };
+            th.detach();
+            return true;
+        }
+
+        fn run(w: *Write) void {
+            writeFile(w.io, w.path, w.text);
+            const done = w.done;
+            w.gpa.free(w.text);
+            w.gpa.free(w.path);
+            w.gpa.destroy(w);
+            done.store(false, .release);
+        }
+    };
 
     fn compact(s: *Store, text: []const u8) void {
         var fresh: std.heap.ArenaAllocator = .init(s.gpa);
@@ -529,4 +640,42 @@ test "an agent added to the defaults is offered once" {
     s.data.agents = &.{.{ .id = "claude", .name = "Claude Code", .command = &.{"x"} }};
     s.offerNewAgents();
     try std.testing.expect(s.agent("pi") == null);
+}
+
+test "changes gather into one write, off the thread; quitting writes what is left" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+    const path = try std.fs.path.join(gpa, &.{ dir, "state.json" });
+    defer gpa.free(path);
+    {
+        var s = Store.init(gpa, io, path);
+        defer s.deinit();
+        s.data.mute = true;
+        s.save();
+        s.data.theme = "light";
+        s.save();
+        // Not yet: the changes are gathering.
+        try std.testing.expect(s.tick() != null);
+        try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "state.json", .{}));
+        s.dirty_at -= Store.delay_ms;
+        try std.testing.expect(s.tick() == null);
+        s.flush();
+        var back = Store.init(gpa, io, path);
+        defer back.deinit();
+        back.load();
+        try std.testing.expect(back.data.mute);
+        try std.testing.expectEqualStrings("light", back.data.theme);
+        // Changed again and quit before it was due: written at the end.
+        s.data.text_size = 1.25;
+        s.save();
+    }
+    var back = Store.init(gpa, io, path);
+    defer back.deinit();
+    back.load();
+    try std.testing.expectEqual(@as(f32, 1.25), back.data.text_size);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "state.json.tmp", .{}));
 }

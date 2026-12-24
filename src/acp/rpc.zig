@@ -1,9 +1,11 @@
 //! JSON-RPC 2.0 over an agent's standard input and output, one message per
-//! line, as ACP speaks it. A thread reads the agent's output and hands each
-//! line to the main thread, where everything else happens: requests are
-//! written there, replies call back there, and the agent's own messages
-//! reach the handler there. Nothing polls and nothing is shared between
-//! threads but the lines handed over and the tail of the agent's errors.
+//! line, as ACP speaks it. A thread reads the agent's output, parses each
+//! line there (a tool's output of megabytes, a session's history replayed,
+//! parse off the window's thread) and hands the message to the main
+//! thread, where everything else happens: requests are written there,
+//! replies call back there, and the agent's own messages reach the handler
+//! there. Nothing polls and nothing is shared between threads but the
+//! messages handed over and the tail of the agent's errors.
 const std = @import("std");
 const Io = std.Io;
 const mainthread = @import("mainthread");
@@ -150,23 +152,19 @@ pub const Conn = struct {
         _ = live.fetchSub(1, .acq_rel);
     }
 
-    /// One line from the agent, on the main thread.
-    fn handleLine(c: *Conn, line: []const u8) void {
+    /// One message from the agent, parsed, on the main thread; `a` holds it.
+    fn handleMessage(c: *Conn, a: std.mem.Allocator, msg: Value) void {
         if (c.stopped) return;
-        var arena: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena.deinit();
-        const msg = std.json.parseFromSliceLeaky(Value, arena.allocator(), line, .{}) catch return;
-        if (msg != .object) return;
         const method = json.str(msg, "method");
         const id = json.get(msg, "id");
         if (method == null) {
             const n = if (id) |v| (if (v == .integer) v.integer else return) else return;
             const cb = (c.pending.fetchRemove(n) orelse return).value;
             if (json.get(msg, "error")) |e| {
-                const text = innerMessage(arena.allocator(), json.str(e, "message") orelse "The request failed");
+                const text = innerMessage(a, json.str(e, "message") orelse "The request failed");
                 const data = json.get(e, "data");
-                const detail = if (data) |d| (if (d == .string) d.string else json.stringify(arena.allocator(), d) catch "") else "";
-                const why = if (detail.len > 0 and !std.mem.eql(u8, detail, text)) std.fmt.allocPrint(arena.allocator(), "{s}: {s}", .{ text, detail }) catch text else text;
+                const detail = if (data) |d| (if (d == .string) d.string else json.stringify(a, d) catch "") else "";
+                const why = if (detail.len > 0 and !std.mem.eql(u8, detail, text)) std.fmt.allocPrint(a, "{s}: {s}", .{ text, detail }) catch text else text;
                 cb.func(cb.ctx, c, .{ .err = why });
             } else cb.func(cb.ctx, c, .{ .ok = json.get(msg, "result") orelse .null });
             return;
@@ -213,14 +211,33 @@ test "an error's words, from the JSON around them" {
 
 const Line = struct {
     c: *Conn,
-    bytes: []u8,
+    /// The message, parsed on the reader's thread, and what holds it.
+    arena: std.heap.ArenaAllocator,
+    msg: Value,
+
+    /// Parses `text` into a message to hand over: null when it is not a
+    /// JSON object. Its strings are its own, not `text`'s.
+    fn parse(c: *Conn, text: []const u8) ?*Line {
+        const l = c.gpa.create(Line) catch return null;
+        l.* = .{ .c = c, .arena = .init(c.gpa), .msg = .null };
+        l.msg = std.json.parseFromSliceLeaky(Value, l.arena.allocator(), text, .{ .allocate = .alloc_always }) catch .null;
+        if (l.msg != .object) {
+            l.free();
+            return null;
+        }
+        return l;
+    }
+
+    fn free(l: *Line) void {
+        const gpa = l.c.gpa;
+        l.arena.deinit();
+        gpa.destroy(l);
+    }
+
     fn run(ctx: ?*anyopaque) callconv(.c) void {
         const l: *Line = @ptrCast(@alignCast(ctx.?));
-        defer {
-            l.c.gpa.free(l.bytes);
-            l.c.gpa.destroy(l);
-        }
-        l.c.handleLine(l.bytes);
+        defer l.free();
+        l.c.handleMessage(l.arena.allocator(), l.msg);
     }
 };
 
@@ -265,15 +282,8 @@ fn readLoop(c: *Conn) void {
         r.interface.toss(1);
         const text = std.mem.trim(u8, line.written(), " \r\t");
         if (text.len == 0) continue;
-        const l = c.gpa.create(Line) catch continue;
-        l.* = .{ .c = c, .bytes = c.gpa.dupe(u8, text) catch {
-            c.gpa.destroy(l);
-            continue;
-        } };
-        if (!mainthread.post(l, Line.run)) {
-            c.gpa.free(l.bytes);
-            c.gpa.destroy(l);
-        }
+        const l = Line.parse(c, text) orelse continue;
+        if (!mainthread.post(l, Line.run)) l.free();
     }
     c.p.stdout.close(c.io);
     if (!mainthread.post(c, ended)) _ = c.refs.fetchSub(1, .acq_rel);
@@ -299,4 +309,54 @@ fn errLoop(c: *Conn, f: Io.File) void {
         @memcpy(c.err_tail[c.err_len .. c.err_len + take], chunk);
         c.err_len += take;
     }
+}
+
+test "a line parsed off the main thread keeps its strings when the line is gone" {
+    const gpa = std.testing.allocator;
+    var c: Conn = undefined;
+    c.gpa = gpa;
+    var text = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"text\":\"xin chào\"}}".*;
+    const l = Line.parse(&c, &text).?;
+    defer l.free();
+    @memset(&text, 'x');
+    try std.testing.expectEqualStrings("session/update", json.str(l.msg, "method").?);
+    try std.testing.expectEqualStrings("xin chào", json.str(json.get(l.msg, "params").?, "text").?);
+    try std.testing.expect(Line.parse(&c, "[1,2]") == null);
+    try std.testing.expect(Line.parse(&c, "not json") == null);
+}
+
+test "an agent's lines reach the handler parsed, all of them, in order" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const H = struct {
+        seen: std.ArrayList(i64) = .empty,
+        big: usize = 0,
+        done: std.atomic.Value(bool) = .init(false),
+        fn message(ctx: *anyopaque, _: *Conn, msg: Incoming) void {
+            const h: *@This() = @ptrCast(@alignCast(ctx));
+            const p = msg.params orelse return;
+            if (json.get(p, "n")) |n| h.seen.append(std.testing.allocator, n.integer) catch {};
+            if (json.str(p, "out")) |o| h.big = o.len;
+        }
+        fn exited(ctx: *anyopaque, _: *Conn, _: []const u8) void {
+            const h: *@This() = @ptrCast(@alignCast(ctx));
+            h.done.store(true, .release);
+        }
+    };
+    var h: H = .{};
+    defer h.seen.deinit(gpa);
+    // 500 notifications, a line that isn't JSON, and one of 2 MB.
+    const script =
+        \\i=0; while [ $i -lt 500 ]; do printf '{"jsonrpc":"2.0","method":"m","params":{"n":%d}}\n' $i; i=$((i+1)); done
+        \\echo 'not json'
+        \\printf '{"jsonrpc":"2.0","method":"m","params":{"out":"'; head -c 2000000 /dev/zero | tr '\0' 'a'; printf '"}}\n'
+    ;
+    // Its end frees the connection: nothing to stop after.
+    _ = try Conn.start(gpa, io, .{ .argv = &.{ "sh", "-c", script }, .cwd = "." }, .{ .ctx = &h, .message = H.message, .exited = H.exited });
+    mainthread.runUntil(&h.done);
+    settle(io, 1000);
+    try std.testing.expectEqual(@as(usize, 500), h.seen.items.len);
+    for (h.seen.items, 0..) |n, i| try std.testing.expectEqual(@as(i64, @intCast(i)), n);
+    try std.testing.expectEqual(@as(usize, 2_000_000), h.big);
 }

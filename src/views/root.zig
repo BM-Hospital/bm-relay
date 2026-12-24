@@ -25,6 +25,8 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("../design/fx.zig").use(.parse(a.store.data.snow_hue));
     shortcuts(a, c);
     if (a.anyRunning()) c.frameIn(1);
+    // The settings file, written a moment after it changed, off this thread.
+    if (a.store.tick()) |due| c.frameIn(due);
     turns.tick(a);
     @import("../app/orchestra.zig").tick(a);
 
@@ -51,6 +53,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     @import("viewer.zig").draw(a, c);
     _ = ui.toasts(c, &a.toasts);
     escapeStops(a, c);
+    ui.perfHud(c, &a.hud);
 }
 
 /// Escape stops the running turn from anywhere in the window. Asked last
@@ -86,14 +89,14 @@ fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {
     }
     const watched = agents.shown(a) != null;
     if (a.watch != null and !watched) a.watch = null;
-    if (watched or a.changes != null) {
+    if (watched or a.changes != null or a.editor != null) {
         resizeHandle(a, c);
         // The session keeps room for its composer.
         const room = c.size.w - (if (a.sidebar_open) a.sidebarWidth() else 0) - 16 - 560;
         const width = std.math.clamp(@min(a.changes_width, room), 320, 960);
         const p = ui.div(c).column().w(width).hFull().rounded(12).clip().bg(t.background_100).border(t.line).shadow(t.shadow_panel);
         defer p.end();
-        if (watched) agents.draw(a, c) else changes.draw(a, c);
+        if (watched) agents.draw(a, c) else if (a.editor != null) @import("editor.zig").draw(a, c) else changes.draw(a, c);
     }
 }
 
@@ -106,8 +109,9 @@ fn sidebarHandle(a: *App, c: *ui.Context) void {
     const it = h.interaction();
     // A line shows where to take it.
     ui.div(c).w(if (it.hovered or it.pressed) 2 else 0).hFull().rounded(1).bg(t.accent.alpha(0.7)).end();
-    // The header's line, on from the sidebar's to the panel's.
-    ui.div(c).absolute().offset(0, 8 + shell.header_h).w(handle_w).h(1).bg(t.line).end();
+    // The header's line, on from the sidebar's to the panel's, while the
+    // sidebar's shows: once its list is scrolled.
+    if (shell.sidebarScrolled(a, c)) ui.div(c).absolute().offset(0, 8 + shell.header_h).w(handle_w).h(1).bg(t.line).end();
     h.end();
     if (it.hovered or it.pressed) c.cursor = .resize_left_right;
     if (it.double_clicked) {
@@ -161,6 +165,7 @@ fn shortcuts(a: *App, c: *ui.Context) void {
     if (c.shortcut(.{ .key = 'k', .cmd = true })) palette.toggle(a);
     if (c.shortcut(.{ .key = ',', .cmd = true })) settings.open(a);
     if (c.shortcut(.{ .key = '\\', .cmd = true })) changes.toggle(a);
+    if (c.shortcut(.{ .key = 'e', .cmd = true, .shift = true })) @import("editor.zig").toggle(a);
     if (c.shortcut(.{ .key = 'o', .cmd = true })) sessions.openFolder(a);
     if (c.shortcut(.{ .key = 'b', .cmd = true })) a.sidebar_open = !a.sidebar_open;
     if (c.shortcut(.{ .key = '.', .cmd = true })) turns.stop(a);

@@ -79,21 +79,26 @@ pub fn sidebar(a: *App, c: *ui.Context) void {
     {
         // As tall as the panel's top margin and its header: the lines under
         // both run on as one, across the window.
-        const top = ui.div(c).row().wFull().h(8 + header_h).pl(16).pr(12).gap(8).itemsCenter();
+        const top = ui.div(c).row().wFull().h(8 + header_h).pl(16).pr(14).gap(6).itemsCenter();
         defer top.end();
         k.logo(c, 20);
         ui.text(c, "BM Relay", .{ .size = 14, .weight = .semibold });
         ui.spacer(c);
+        sideTabs(a, c);
         toggleSidebar(a, c);
     }
-    rule(c);
-    const col = ui.div(c).column().wFull().grow().h(0).px(8).pt(8).pb(8);
+    // The line under the header only once the list is scrolled under it,
+    // as Claude's sidebar: at the top, nothing to set apart.
+    const under = sidebarScrolled(a, c);
+    ui.div(c).wFull().h(1).bg(if (under) t.line else t.line.alpha(0)).end();
+    const col = ui.div(c).column().wFull().grow().h(0).px(8).pb(8);
     defer col.end();
-    sideTabs(a, c);
-    nav(a, c);
     {
-        const list = ui.div(c).column().wFull().grow().h(0).pr(6).scrollY();
+        // The actions and the folders scroll as one.
+        const list = ui.div(c).column().wFull().grow().h(0).pr(6).pt(4).scrollY();
         defer list.end();
+        a.side_list = c.node(list.index).id;
+        nav(a, c);
         for (a.workspaces.items, 0..) |w, wi| group(a, c, w, wi);
         if (a.workspaces.items.len == 0) noWorkspaces(c) else addFolderRow(a, c);
     }
@@ -116,17 +121,25 @@ fn navRow(c: *ui.Context, name: []const u8, label: []const u8, keys: []const u8,
 }
 
 /// Chat, as it always was, and Super Agent: lead sessions handing tasks to
-/// the other agents, and the agents and bots themselves.
+/// the other agents, and the agents and bots themselves. Two icons in the
+/// header, as Claude's chat and code, each named by its tooltip.
+/// The sidebar's list is scrolled under its header: the header's line shows.
+pub fn sidebarScrolled(a: *const App, c: *ui.Context) bool {
+    return (c.scroll.get(a.side_list) orelse 0) > 0.5;
+}
+
 fn sideTabs(a: *App, c: *ui.Context) void {
-    const bar = ui.div(c).row().wFull().h(32).p(3).gap(3).rounded(8).bg(t.alpha_100).border(t.line);
+    const bar = ui.div(c).row().h(28).p(2).gap(2).rounded(7).bg(t.alpha_100).border(t.line);
     defer bar.end();
     inline for (.{ .{ state.Side.chat, "Chat", "message" }, .{ state.Side.super, "Super Agent", "users" } }) |x| {
         const on = a.side == x[0];
-        const seg = ui.div(c).row().grow().w(0).hFull().gap(6).center().rounded(6).control();
+        const seg = ui.div(c).w(28).hFull().center().rounded(5).control();
         if (on) _ = seg.bg(t.background_100).border(t.alpha_300) else _ = seg.hover(t.alpha_200);
-        k.icon(c, x[2], .{ .size = 13, .color = if (on) (if (x[0] == .super) t.pink_900 else t.gray_1000) else t.gray_700 });
-        ui.text(c, x[1], .{ .size = 12, .weight = if (on) .semibold else .medium, .color = if (on) t.gray_1000 else t.gray_700 });
+        k.icon(c, x[2], .{ .size = 14, .color = if (on) (if (x[0] == .super) t.pink_900 else t.gray_1000) else t.gray_700 });
         seg.end();
+        const it = seg.interaction();
+        c.describe(it.id, .{ .role = .tab, .label = x[1], .selected = on });
+        ui.tooltip(c, it, x[1]);
         if (seg.hovered()) c.cursor = .hand;
         if (k.press(seg)) sessions.switchSide(a, x[0]);
     }
@@ -554,6 +567,7 @@ pub fn header(a: *App, c: *ui.Context) void {
     ui.text(c, w.name, .{ .size = 13, .color = t.gray_900 });
     k.icon(c, "chevron-right", .{ .size = 12, .color = t.gray_600 });
     clipped(c, a.label(s), .{ .size = 13, .weight = .medium });
+    editorButton(a, c);
     repoButton(c, w);
     prButton(c, w);
     branches.button(a, c, w, .{ .menu = &a.menus.branch, .chars = 32, .height = 28 });
@@ -570,6 +584,19 @@ pub fn header(a: *App, c: *ui.Context) void {
         defer m.end();
         sessionItems(a, s, m);
     }
+}
+
+/// Opens the editor panel on the folder's files, or closes it.
+fn editorButton(a: *App, c: *ui.Context) void {
+    const on = a.editor != null;
+    const b = ui.div(c).row().h(28).px(10).gap(6).itemsCenter().rounded(6).border(t.alpha_400).hover(t.alpha_200).control();
+    if (on) _ = b.bg(t.alpha_200);
+    const hot = b.hovered() or on;
+    k.icon(c, "code", .{ .size = 14, .color = if (hot) t.gray_1000 else t.gray_900 });
+    ui.text(c, "Editor", .{ .size = 12, .weight = .medium, .color = if (hot) t.gray_1000 else t.gray_900 });
+    b.end();
+    ui.tooltip(c, b.interaction(), c.print("{s} the editor · {s}", .{ if (on) "Close" else "Open", ui.keys.label("⌘⇧E") }));
+    if (k.press(b)) @import("editor.zig").toggle(a);
 }
 
 /// The branch's pull request on GitHub, by its number, in its state's

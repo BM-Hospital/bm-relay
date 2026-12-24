@@ -58,18 +58,20 @@ pub fn listSaved(a: *App, w: *Workspace) void {
         if (s.parent_id != null) s.depth = 1;
         w.sessions.append(a.gpa, s) catch {};
     }
-    sortSessions(w);
+    sortSessions(a, w);
 }
 
-fn sortSessions(w: *Workspace) void {
-    std.mem.sort(*Session, w.sessions.items, {}, struct {
-        fn lt(_: void, x: *Session, y: *Session) bool {
-            // Sessions not yet sent anything stay at the top.
-            const kx: i64 = if (x.updated == 0) std.math.maxInt(i64) else x.updated;
-            const ky: i64 = if (y.updated == 0) std.math.maxInt(i64) else y.updated;
-            return kx > ky;
-        }
-    }.lt);
+/// Lists the folder's sessions the one updated last first, tasks under
+/// their lead (`session_order.zig`).
+fn sortSessions(a: *App, w: *Workspace) void {
+    @import("session_order.zig").sort(a.gpa, w.sessions.items);
+}
+
+/// `s` was just updated (sent something, or its agent answered): it goes
+/// to the top of its folder's list.
+pub fn touched(a: *App, s: *Session) void {
+    s.updated = a.now();
+    if (a.workspaceOf(s)) |w| sortSessions(a, w);
 }
 
 /// The archived sessions of a folder, from the store.

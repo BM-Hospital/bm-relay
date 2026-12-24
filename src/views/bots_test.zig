@@ -116,14 +116,14 @@ test "the sidebar's Chat tab lists chats as before; Super Agent, leads and their
     try std.testing.expect(tester.containsText("Fix the login bug"));
     try std.testing.expect(!tester.containsText("Split the refactor"));
     try std.testing.expect(!tester.containsText("Agents & bots"));
-    try tester.clickText("Super Agent");
+    try clickNamed(&tester, "Super Agent");
     for (0..3) |_| tester.frame();
     try std.testing.expectEqual(state.Side.super, a.side);
     try std.testing.expect(a.active == lead);
     try std.testing.expect(tester.containsText("Agents & bots"));
     try std.testing.expect(tester.containsText("Move tokens into the store"));
     try std.testing.expect(!tester.containsText("Fix the login bug"));
-    try tester.clickText("Chat");
+    try clickNamed(&tester, "Chat");
     for (0..3) |_| tester.frame();
     try std.testing.expect(a.active == plain);
 }
@@ -170,4 +170,18 @@ test "a task's approval is answered in its lead's session" {
     for (0..3) |_| tester.frame();
     try std.testing.expect(child.permission == null);
     try std.testing.expect(!tester.containsText("t1 · Run the tests"));
+}
+
+/// Clicks the box assistive technology knows by `label`: a button drawn as
+/// an icon, named by its description.
+fn clickNamed(tester: *ui.Tester, label: []const u8) !void {
+    tester.ctx.access.enabled = true;
+    tester.frame();
+    var it = tester.ctx.access.described.iterator();
+    while (it.next()) |e| if (e.value_ptr.label) |l| if (std.mem.eql(u8, l, label)) {
+        const r = tester.ctx.rects.get(e.key_ptr.*) orelse continue;
+        tester.click(r.x + r.w / 2, r.y + r.h / 2);
+        return;
+    };
+    return error.NotFound;
 }
