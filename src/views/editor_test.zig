@@ -32,7 +32,7 @@ test "a file opened from the tree, edited and saved; another made, renamed and d
     const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(root);
 
-    const a = try ct.makeApp(gpa, &env);
+    const a = try makeApp(gpa, &env);
     defer ct.freeApp(a);
     a.workspaces.items[0].destroy();
     a.workspaces.items[0] = state.Workspace.create(gpa, root);
@@ -125,7 +125,7 @@ test "the editor closed from its bar, and the tab shown closed from its strip, d
     try tmp.dir.writeFile(io, .{ .sub_path = "b.txt", .data = "two\n" });
     const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(root);
-    const a = try ct.makeApp(gpa, &env);
+    const a = try makeApp(gpa, &env);
     defer ct.freeApp(a);
     a.workspaces.items[0].destroy();
     a.workspaces.items[0] = state.Workspace.create(gpa, root);
@@ -161,4 +161,14 @@ test "the editor closed from its bar, and the tab shown closed from its strip, d
     try clickNamed(&tester, "Close the editor");
     for (0..2) |_| tester.frame();
     try std.testing.expect(a.editor == null);
+}
+
+/// The system's app: the window reads only whether it shows dark (Windows).
+var system: @import("myzig").App = undefined;
+
+fn makeApp(gpa: std.mem.Allocator, env: *std.process.Environ.Map) !*App {
+    const a = try ct.makeApp(gpa, env);
+    if (@hasField(@import("myzig").App, "dark")) system.dark = true;
+    a.app = &system;
+    return a;
 }

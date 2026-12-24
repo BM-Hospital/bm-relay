@@ -3,6 +3,6 @@
     .name = "BM Relay",
     .identifier = "me.hunghg.bm-relay",
     .executable = "bm-relay",
-    .version = "0.1.16",
+    .version = "0.1.17",
     .icon = "resources/icon.png",
 }
