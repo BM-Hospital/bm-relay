@@ -203,6 +203,7 @@ test {
     _ = @import("views/look_test.zig");
     _ = @import("views/terminal_test.zig");
     _ = @import("app/agent_terms_test.zig");
+    _ = @import("app/shells.zig");
     _ = @import("views/editor_perf_test.zig");
     _ = @import("views/source_perf_test.zig");
     _ = @import("views/timeline.zig");

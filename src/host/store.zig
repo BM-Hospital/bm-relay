@@ -174,6 +174,10 @@ pub const Data = struct {
     editor_hard_tabs: bool = false,
     /// The tree shows files whose names start with a dot.
     editor_hidden: bool = false,
+    /// The shell terminals and agents' commands run (`shells.choices`'
+    /// ids: "git-bash", "pwsh", "cmd", "zsh"…); empty for the first found
+    /// (Git Bash on Windows) or the user's $SHELL.
+    shell: []const u8 = "",
     /// Snow over the composer.
     snow: bool = true,
     /// The snow's colours, and the working ring's (`fx.Hue`).

@@ -17,7 +17,7 @@ const skills = @import("skills.zig");
 const usage = @import("usage.zig");
 const about = @import("about.zig");
 
-pub const Section = enum { agents, models, behaviour, appearance, editor, mcp, skills, storage, usage, about };
+pub const Section = enum { agents, models, behaviour, appearance, editor, terminal, mcp, skills, storage, usage, about };
 
 const Tint = enum { blue, amber, green, pink, teal, purple, gray };
 
@@ -27,6 +27,7 @@ const sections = [_]struct { Section, []const u8, []const u8, Tint }{
     .{ .behaviour, "Behaviour", "shield", .green },
     .{ .appearance, "Appearance", "sun.max", .pink },
     .{ .editor, "Editor", "code", .purple },
+    .{ .terminal, "Terminal", "terminal", .gray },
     .{ .mcp, "MCP servers", "globe", .teal },
     .{ .skills, "Skills", "star", .purple },
     .{ .storage, "Storage", "storage", .teal },
@@ -161,6 +162,7 @@ pub fn draw(a: *App, c: *ui.Context) void {
         .behaviour => behaviour.draw(a, c),
         .appearance => appearance.draw(a, c),
         .editor => @import("editor.zig").draw(a, c),
+        .terminal => @import("terminal.zig").draw(a, c),
         .storage => storage_page.draw(a, c),
         .mcp => mcp.draw(a, c),
         .skills => skills.draw(a, c),

@@ -7,7 +7,7 @@ The user's shell, in the folder of the session shown, in a panel under the other
 myzig's terminal plugin (`plugins/terminal`, exposed by myzig's build as the `terminal` module):
 
 - **Emulator:** Ghostty's libghostty-vt, loaded at run time (dlopen, LoadLibrary): nothing is linked and no C is compiled. This also sidesteps Ghostty building only with Zig 0.16 while the app is on 0.17.
-- **Program:** runs in a pseudo-terminal: `/dev/ptmx` on Linux and macOS, ConPTY on Windows. The shell is `$SHELL`, else `/bin/sh` (zsh on macOS), and PowerShell on Windows. `TERM=xterm-256color` and `COLORTERM=truecolor` are set.
+- **Program:** runs in a pseudo-terminal: `/dev/ptmx` on Linux and macOS, ConPTY on Windows. The shell is the one chosen in Settings → Terminal (see below). `TERM=xterm-256color` and `COLORTERM=truecolor` are set.
 - **Threads:** a reader thread reads the program's output and feeds it to the emulator under the terminal's lock, so parsing is off the window's thread. A writer thread types into it in order, and a waiter thread notes the exit.
 - **Events** reach the main thread through the mainthread plugin, coalesced: one post per batch, whatever the number of reads.
 - **Screen:** 16, 256 and 24-bit colors, styles, the scrollback (10 MB), the alternate screen, selection and copy, the mouse for programs that take it, links, bracketed paste and focus reports.
@@ -50,7 +50,7 @@ What keeps the window answering while a program prints a lot (a build, `cat` of 
 While Ghostty's library is at hand, bm-relay tells agents it has terminals (`clientCapabilities.terminal`). An agent that runs its commands in the client's then runs them in terminals of bm-relay's (`src/app/agent_terms.zig`):
 
 - **`terminal/create`:** runs the command, with its env and cwd (else the session's folder), in a terminal of its own, started at 120×32 with no tab.
-  - A command with no `args` is a command line, run by the user's shell (`$SHELL -c`; PowerShell on Windows), as Zed does.
+  - A command with no `args` is a command line, run by the shell chosen in Settings → Terminal (`bash -c`, `pwsh -NoProfile -Command`, `cmd /d /s /c`…), as Zed does.
   - `PAGER`, `GIT_PAGER` and `GH_PAGER` are `cat`, so that nothing waits for keys.
 - **`terminal/output`:** the screen and scrollback as text (as the terminal shows them, escapes applied), its last `outputByteLimit` bytes, and the exit status once it has one.
 - **`terminal/wait_for_exit`:** answered when the program exits.
@@ -64,3 +64,12 @@ While Ghostty's library is at hand, bm-relay tells agents it has terminals (`cli
 
 - **Packaging:** ship libghostty-vt next to the executable, so no download is needed.
 - **Keeping terminals across restarts:** reopen their folders.
+
+## The shell
+
+Settings → Terminal lists the shells installed; the one chosen runs in new terminals and runs agents' command lines. Terminals already open keep theirs.
+
+- **Auto** (the default): on Windows, the first installed of Git Bash, PowerShell 7, Windows PowerShell and Command Prompt; on Linux and macOS, `$SHELL`.
+- **Windows:** Git Bash is Git for Windows' `Git\bin\bash.exe`, looked for under Program Files, `%LOCALAPPDATA%\Programs`, Scoop, and beside the `git.exe` on the PATH; never System32's `bash.exe`, which is WSL's. It starts as a login shell (`--login -i`), so Git's `/etc/profile` puts its tools on the PATH. PowerShell 7, Windows PowerShell, Command Prompt and WSL are offered too.
+- **Linux and macOS:** bash, zsh, fish and sh, where they are on the PATH.
+- A shell chosen but no longer installed falls back to Auto. What is installed is looked for once a run (`src/app/shells.zig`).

@@ -150,3 +150,41 @@ test "without Ghostty's library the panel offers to download it" {
     frames(&tester, 2);
     try std.testing.expect(!a.terms.open);
 }
+
+test "Settings → Terminal chooses the shell new terminals and agents' commands run" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("PATH", "/usr/bin:/bin");
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.app = &system;
+    var h: Win = .{ .a = a };
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&h, Win.view), .{ .width = 1200, .height = 900, .theme = t.theme(), .dark = true });
+    defer tester.deinit();
+    @import("settings/settings.zig").openAt(a, .terminal);
+    frames(&tester, 2);
+    // Auto at first: the user's own shell.
+    try std.testing.expect(tester.containsText("Auto: $SHELL"));
+    try std.testing.expectEqualStrings("", a.store.data.shell);
+    // sh, on every Linux and macOS, chosen by its row.
+    const sh = tester.findText("sh") orelse return error.NotFound;
+    tester.click(sh.x + sh.w / 2, sh.y + sh.h / 2);
+    frames(&tester, 2);
+    try std.testing.expectEqualStrings("sh", a.store.data.shell);
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const ar = arena_state.allocator();
+    const shells = @import("../app/shells.zig");
+    try std.testing.expect(std.mem.endsWith(u8, shells.interactive(a, ar)[0], "/sh"));
+    const line = shells.commandLine(a, ar, "echo hi");
+    try std.testing.expect(std.mem.endsWith(u8, line[0], "/sh"));
+    try std.testing.expectEqualStrings("echo hi", line[2]);
+    // Back to Auto.
+    const auto = tester.findText("Auto: $SHELL") orelse return error.NotFound;
+    tester.click(auto.x + auto.w / 2, auto.y + auto.h / 2);
+    frames(&tester, 2);
+    try std.testing.expectEqualStrings("", a.store.data.shell);
+}
