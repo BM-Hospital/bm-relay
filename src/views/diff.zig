@@ -59,38 +59,13 @@ pub fn fold(a: std.mem.Allocator, lines: []const git.DiffLine) []const git.DiffL
 /// numbers stay where they are as the text scrolls sideways. True when a
 /// folded run was clicked: the caller shows the lines whole.
 pub fn block(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) bool {
-    return blockWith(c, lines, max, .{}).unfold;
-}
-
-/// What the changes panel adds: a line's number pressed to comment on it
-/// (a + over it while the pointer is there), and a mark on those that
-/// have one.
-pub const Comments = struct {
-    on: bool = false,
-    /// Whether line `i` of the lines shown has a comment.
-    ctx: ?*const anyopaque = null,
-    marked: ?*const fn (ctx: ?*const anyopaque, l: git.DiffLine) bool = null,
-};
-
-pub const Pressed = struct {
-    /// A folded run was clicked: show the lines whole.
-    unfold: bool = false,
-    /// The line whose number was pressed, to comment on.
-    line: ?git.DiffLine = null,
-};
-
-pub fn blockWith(c: *ui.Context, lines: []const git.DiffLine, max: ?usize, cm: Comments) Pressed {
-    var out: Pressed = .{};
     const shown = lines[0..@min(lines.len, max orelse lines.len)];
     const box = ui.div(c).row().wFull().bg(t.background_200);
     defer box.end();
     {
         const nums = ui.div(c).column().w(number_w).py(6);
         defer nums.end();
-        for (shown, 0..) |l, i| {
-            c.keyed(i);
-            if (number(c, l, cm)) out.line = l;
-        }
+        for (shown) |l| number(c, l);
     }
     const view = c.open(.{ .direction = .row, .grow = 1, .width = .{ .px = 0 }, .scroll = true, .wheel_with_shift = true }, null);
     defer c.end();
@@ -100,12 +75,13 @@ pub fn blockWith(c: *ui.Context, lines: []const git.DiffLine, max: ?usize, cm: C
     const wide = width(c, shown);
     const col = ui.div(c).column().w(@max(room, wide)).pt(6).pb(if (room > 0 and wide > room + 0.5) 14 else 6);
     defer col.end();
+    var clicked = false;
     for (shown) |l| {
         if (l.kind == .fold) {
-            if (foldRow(c, l)) out.unfold = true;
+            if (foldRow(c, l)) clicked = true;
         } else text(c, l);
     }
-    return out;
+    return clicked;
 }
 
 /// "⋯ 24 unchanged lines", where a run folded: a click shows them all.
@@ -154,25 +130,12 @@ fn look(l: git.DiffLine) Look {
     };
 }
 
-/// A line's number; true when it was pressed, to comment on the line.
-fn number(c: *ui.Context, l: git.DiffLine, cm: Comments) bool {
+fn number(c: *ui.Context, l: git.DiffLine) void {
     const k = look(l);
-    const can = cm.on and k.number != null;
-    const cell = ui.div(c).row().wFull().h(k.h).pr(12).gap(4).itemsCenter().justifyEnd();
+    const cell = ui.div(c).row().wFull().h(k.h).pr(12).itemsCenter().justifyEnd();
     if (k.ground) |g| _ = cell.bg(g);
-    if (can) _ = cell.control();
-    const hot = can and cell.hovered();
-    const has = can and if (cm.marked) |f| f(cm.ctx, l) else false;
-    if (hot) {
-        _ = cell.bg(t.blue_700.alpha(0.18));
-        ui.text(c, "+", .{ .size = 13, .weight = .medium, .color = t.blue_900 });
-    } else if (has) ui.div(c).w(6).h(6).rounded(3).bg(t.blue_900).end();
-    if (k.number) |n| ui.text(c, c.print("{d}", .{n}), .{ .size = 12, .mono = true, .color = if (hot or has) t.blue_900 else k.tone });
-    cell.end();
-    if (!can) return false;
-    if (hot) c.cursor = .hand;
-    if (k.number) |n| c.describe(cell.interaction().id, .{ .role = .button, .label = c.print("Comment on {s}line {d}", .{ if (l.kind == .removed) "removed " else "", n }) });
-    return cell.clicked();
+    defer cell.end();
+    if (k.number) |n| ui.text(c, c.print("{d}", .{n}), .{ .size = 12, .mono = true, .color = k.tone });
 }
 
 fn text(c: *ui.Context, l: git.DiffLine) void {

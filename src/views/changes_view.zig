@@ -9,8 +9,6 @@ const t = @import("../design/tokens.zig");
 const k = @import("../design/components.zig");
 const changes = @import("changes.zig");
 const diff = @import("diff.zig");
-const draft = @import("../app/draft.zig");
-const composer = @import("composer.zig");
 
 const App = app_mod.App;
 const State = changes.State;
@@ -202,105 +200,6 @@ fn clean(a: *App, c: *ui.Context, st: *State) void {
     if (st.last_commit) |l| ui.text(c, c.print("Last commit {s}", .{l}), .{ .size = 12, .color = t.gray_700 });
 }
 
-fn markedLine(ctx: ?*const anyopaque, l: git.DiffLine) bool {
-    const st: *const State = @ptrCast(@alignCast(ctx.?));
-    const open = st.open orelse return false;
-    return st.review.marked(open.path, l);
-}
-
-/// The box a comment on a line is written in: Comment (Ctrl+Enter) keeps
-/// it, Cancel (Esc) lets it go. True when the box closed.
-fn reviewBox(a: *App, c: *ui.Context, st: *State) bool {
-    const b = &(st.review.box orelse return false);
-    const card = ui.div(c).column().wFull().gap(8).p(12).rounded(10).border(t.blue_700.alpha(0.5)).bg(t.gray_100);
-    defer card.end();
-    ui.text(c, c.print("Comment on {s}:{d}{s}", .{ b.path, b.line, if (b.old) " (removed)" else "" }), .{ .size = 12, .color = t.gray_900 });
-    const id = c.peekId(null);
-    if (c.focus != id and b.text.id == 0) c.focus = id;
-    if (c.focus == id) {
-        if (composer.takeKey(c, .escape)) {
-            st.review.closeBox(a.gpa);
-            return true;
-        }
-        if (c.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true })) {
-            st.review.add(a.gpa);
-            return true;
-        }
-    }
-    _ = ui.textArea(c, &b.text, .{ .lines = .{ 2, 8 }, .size = 13, .placeholder = "What should change here?" });
-    const row = ui.div(c).row().wFull().gap(8).itemsCenter().justifyEnd();
-    defer row.end();
-    if (k.outlineButton(c, "Cancel", "Esc")) {
-        st.review.closeBox(a.gpa);
-        return true;
-    }
-    if (k.primaryButton(c, "Comment", "Ctrl+Enter")) {
-        st.review.add(a.gpa);
-        return true;
-    }
-    return false;
-}
-
-/// The comments kept, each with ×, and Send to chat. True when one went.
-fn reviewList(a: *App, c: *ui.Context, st: *State) bool {
-    const r = &st.review;
-    if (r.comments.items.len == 0) return false;
-    const card = ui.div(c).column().wFull().rounded(10).border(t.alpha_400).clip();
-    defer card.end();
-    var remove: ?usize = null;
-    for (r.comments.items, 0..) |cm, i| {
-        c.keyed(i);
-        if (i > 0) k.hairline(c);
-        const col = ui.div(c).column().wFull().pl(12).pr(6).py(6).gap(2);
-        defer col.end();
-        {
-            const head = ui.div(c).row().wFull().gap(8).itemsCenter();
-            defer head.end();
-            ui.text(c, c.print("{s}:{d}{s}", .{ cm.path, cm.line, if (cm.old) " (removed)" else "" }), .{ .size = 12, .mono = true, .color = t.gray_900 });
-            ui.spacer(c);
-            if (k.iconButton(c, "x", 12, "Remove the comment")) remove = i;
-        }
-        {
-            const body = ui.div(c).wFull().pr(6).pb(2);
-            defer body.end();
-            ui.text(c, cm.text, .{ .size = 13, .wrap = true });
-        }
-    }
-    k.hairline(c);
-    const foot = ui.div(c).row().wFull().px(12).py(8).gap(8).itemsCenter().bg(t.gray_100);
-    defer foot.end();
-    ui.text(c, if (r.comments.items.len == 1) "1 comment" else c.print("{d} comments", .{r.comments.items.len}), .{ .size = 12, .color = t.gray_700 });
-    ui.spacer(c);
-    const send = k.primaryButton(c, "Send to chat", null);
-    if (remove) |i| {
-        r.remove(a.gpa, i);
-        return true;
-    }
-    if (send) {
-        sendToChat(a, st);
-        return true;
-    }
-    return false;
-}
-
-/// The comments into the composer, after what it holds, for the agent.
-pub fn sendToChat(a: *App, st: *State) void {
-    const msg = st.review.message(a.gpa) catch return;
-    defer a.gpa.free(msg);
-    const typed = draft.text(a);
-    defer a.gpa.free(typed);
-    const kept = std.mem.trim(u8, typed, " \r\n\t");
-    if (kept.len > 0) {
-        const both = std.mem.concat(a.gpa, u8, &.{ kept, "\n\n", msg }) catch return;
-        defer a.gpa.free(both);
-        draft.setText(a, both);
-    } else draft.setText(a, msg);
-    st.review.clear(a.gpa);
-    a.dock_focus = true;
-    a.toast("The comments are in the composer");
-    a.redraw();
-}
-
 fn diffView(a: *App, c: *ui.Context, st: *State, open: git.Change) void {
     if (st.err) |e| ui.text(c, e, .{ .size = 13, .color = t.red_900, .wrap = true });
     {
@@ -323,13 +222,9 @@ fn diffView(a: *App, c: *ui.Context, st: *State, open: git.Change) void {
         // Long unchanged runs fold until the file is shown whole.
         const lines = if (st.full) st.diff else diff.fold(c.alloc(), st.diff);
         const shown = if (st.full) lines.len else @min(lines.len, changes.diff_lines);
-        const pressed = diff.blockWith(c, lines, shown, .{ .on = true, .ctx = st, .marked = markedLine });
-        if (pressed.unfold) st.full = true;
-        if (pressed.line) |l| st.review.start(a.gpa, open.path, l);
+        if (diff.block(c, lines, shown)) st.full = true;
         if (lines.len > shown and diff.showMore(c, lines.len - shown)) st.full = true;
     }
-    if (reviewBox(a, c, st)) return;
-    if (reviewList(a, c, st)) return;
     for (st.list) |ch| {
         if (st.isOpen(ch)) continue;
         ui.key(c, c.print("folded:{s}:{s}", .{ if (ch.staged) "s" else "u", ch.path }));

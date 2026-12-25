@@ -32,8 +32,6 @@ pub const State = struct {
     gen: u64 = 0,
     /// The path the discard dialog asks about.
     discard_path: ?[]u8 = null,
-    /// Comments on the diffs' lines, to send to the agent.
-    review: @import("../app/review.zig").Review = .{},
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         git.freeChanges(gpa, s.list);
@@ -47,7 +45,6 @@ pub const State = struct {
         s.last_commit = null;
         if (s.discard_path) |p| gpa.free(p);
         s.discard_path = null;
-        s.review.deinit(gpa);
     }
 
     pub fn setError(s: *State, gpa: std.mem.Allocator, msg: ?[]const u8) void {

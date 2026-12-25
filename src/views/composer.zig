@@ -423,10 +423,6 @@ fn card(a: *App, c: *ui.Context) void {
         fx.typed(&a.snow, if (rect) |b| b.w else 0, a.composer.len(), caret);
     }
     // Nothing else holds the keyboard: the draft takes it.
-    if (a.dock_focus and a.composer.id != 0) {
-        a.dock_focus = false;
-        c.focus = a.composer.id;
-    }
     if (c.focus == 0 and a.composer.id != 0 and a.dialog == null and !a.viewer.overlay.open and !a.palette.open) c.focus = a.composer.id;
     if (box.clicked() and !focused) c.focus = a.composer.id;
     toolbar(a, c, if (box.interaction().rect) |rect| rect.w else 0);
