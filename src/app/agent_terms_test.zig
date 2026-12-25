@@ -20,30 +20,44 @@ const App = @import("app.zig").App;
 const io = std.testing.io;
 const gpa = std.testing.allocator;
 
+/// Runs what waits in the main thread's queue.
+fn flush() void {
+    const F = struct {
+        var done: std.atomic.Value(bool) = .init(false);
+        fn mark(_: ?*anyopaque) callconv(.c) void {
+            done.store(true, .release);
+        }
+    };
+    F.done.store(false, .release);
+    if (!mainthread.post(null, F.mark)) return;
+    mainthread.runUntil(&F.done);
+}
+
 /// Runs the main thread's queue until `done(s)`, or ten seconds passed.
 fn until(s: *state.Session, comptime done: fn (*state.Session) bool) !void {
     const W = struct {
         s: *state.Session,
         done: std.atomic.Value(bool) = .init(false),
-        timed_out: std.atomic.Value(bool) = .init(false),
+        timed_out: bool = false,
+        // The clock, read by the check itself: a thread that slept ten
+        // seconds wrote into this frame long after it returned, on the
+        // stack of whichever test ran then.
+        deadline: i96,
 
         fn check(ctx: ?*anyopaque) callconv(.c) void {
             const w: *@This() = @ptrCast(@alignCast(ctx.?));
-            if (w.timed_out.load(.acquire) or done(w.s)) return w.done.store(true, .release);
+            if (done(w.s)) return w.done.store(true, .release);
+            if (std.Io.Clock.awake.now(io).toNanoseconds() > w.deadline) {
+                w.timed_out = true;
+                return w.done.store(true, .release);
+            }
             if (!mainthread.post(w, check)) w.done.store(true, .release);
         }
-
-        fn watch(w: *@This()) void {
-            io.sleep(.fromSeconds(10), .awake) catch {};
-            w.timed_out.store(true, .release);
-        }
     };
-    var w: W = .{ .s = s };
-    const t = try std.Thread.spawn(.{}, W.watch, .{&w});
-    defer t.detach();
+    var w: W = .{ .s = s, .deadline = std.Io.Clock.awake.now(io).toNanoseconds() + 10 * std.time.ns_per_s };
     if (!mainthread.post(&w, W.check)) return error.SkipZigTest;
     mainthread.runUntil(&w.done);
-    if (w.timed_out.load(.acquire)) return error.Timeout;
+    if (w.timed_out) return error.Timeout;
 }
 
 fn isOpen(s: *state.Session) bool {
@@ -105,6 +119,9 @@ const Setup = struct {
         st.s.conn = null;
         rpc.settle(io, 5000);
         jobs.drain(io, 10);
+        // What the agent's end left in the main thread's queue runs while
+        // its app is here: run by the next test, it wrote into freed memory.
+        flush();
         ct.freeApp(st.a);
         the_app = null;
         st.tmp.cleanup();
