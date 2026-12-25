@@ -41,12 +41,12 @@ pub fn view(a: *App, c: *ui.Context) void {
             shell.sidebar(a, c);
         }
         sidebarHandle(a, c);
-        panels(a, c, .{ .top = 8, .right = 8, .bottom = 8 });
+        body(a, c, .{ .top = 8, .right = 8, .bottom = 8 });
     } else {
         const col = ui.div(c).column().sizeFull();
         defer col.end();
         shell.tabs(a, c);
-        panels(a, c, .{ .left = 8, .right = 8, .bottom = 8 });
+        body(a, c, .{ .left = 8, .right = 8, .bottom = 8 });
     }
     palette.draw(a, c);
     dialogs.draw(a, c);
@@ -67,6 +67,38 @@ fn escapeStops(a: *App, c: *ui.Context) void {
 
 fn panel(c: *ui.Context) ui.Div {
     return ui.div(c).column().grow().hFull().rounded(12).clip().bg(t.background_100).border(t.line).shadow(t.shadow_panel);
+}
+
+/// The panels, and the terminal's under them while it shows: as wide as
+/// they are, its top edge dragged to make it taller.
+fn body(a: *App, c: *ui.Context, pad: ui.Edges) void {
+    if (!a.terms.open) return panels(a, c, pad);
+    const col = ui.div(c).column().grow().hFull();
+    defer col.end();
+    var top = pad;
+    top.bottom = 0;
+    panels(a, c, top);
+    terminalHandle(a, c, pad);
+    const room = ui.div(c).row().wFull().h(a.terms.height).pl(pad.left).pr(pad.right).pb(pad.bottom);
+    defer room.end();
+    const p = panel(c);
+    defer p.end();
+    @import("terminal_view.zig").draw(a, c);
+}
+
+/// The terminal panel's top edge: dragged, it sets the panel's height,
+/// leaving the panels above at least 240 points.
+fn terminalHandle(a: *App, c: *ui.Context, pad: ui.Edges) void {
+    const h = ui.div(c).wFull().h(8).control();
+    h.end();
+    const it = h.interaction();
+    if (it.hovered or it.pressed) c.cursor = .resize_up_down;
+    if (it.double_clicked) a.terms.height = 300;
+    if (it.pressed) {
+        const bottom = c.size.h - pad.bottom;
+        a.terms.height = std.math.clamp(bottom - c.input.mouse.y - 4, 120, @max(120, c.size.h - pad.top - 240));
+        c.wants_moves = true;
+    }
 }
 
 fn panels(a: *App, c: *ui.Context, pad: ui.Edges) void {
@@ -161,6 +193,9 @@ fn page(a: *App, c: *ui.Context) void {
 }
 
 fn shortcuts(a: *App, c: *ui.Context) void {
+    if (c.shortcut(.{ .key = '`', .ctrl = true })) @import("../app/terms.zig").toggle(a);
+    // The terminal shown has the keyboard: Ctrl's keys are its program's.
+    if (@import("../app/terms.zig").typing(a)) return;
     if (c.shortcut(.{ .key = 'n', .cmd = true })) sessions.newSession(a);
     if (c.shortcut(.{ .key = 'k', .cmd = true })) palette.toggle(a);
     if (c.shortcut(.{ .key = ',', .cmd = true })) settings.open(a);

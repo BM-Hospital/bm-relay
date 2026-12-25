@@ -41,7 +41,7 @@ test "a long transcript scrolls up from its end by the wheel" {
     for (0..4) |_| tester.frame();
     var ids = tester.ctx.scroll_limit.iterator();
     var list: u64 = 0;
-    var most: f32 = 0;
+    var most: f64 = 0;
     while (ids.next()) |e| if (e.value_ptr.* > most) {
         most = e.value_ptr.*;
         list = e.key_ptr.*;
@@ -232,7 +232,7 @@ test "a reader scrolled up stays there as the agent writes, and another session 
     for (0..4) |_| tester.frame();
     var ids = tester.ctx.scroll_limit.iterator();
     var list: u64 = 0;
-    var most: f32 = 0;
+    var most: f64 = 0;
     while (ids.next()) |e| if (e.value_ptr.* > most) {
         most = e.value_ptr.*;
         list = e.key_ptr.*;
