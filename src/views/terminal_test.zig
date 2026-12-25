@@ -81,17 +81,18 @@ test "the terminal panel runs a shell in the folder, in tabs closed with their x
     try std.testing.expect(terms.typing(a) or @import("builtin").os.tag == .macos);
     const first = a.terms.list.items[0].term;
     try std.testing.expect(first.view_state.focused);
-    // Typed into, it answers.
+    // Typed into, it answers. PowerShell draws the line again at each key,
+    // so the answer can come after a hundred pieces of output or more.
     var seen = first.waitOutput(0);
     first.send("echo bm-relay-$((40+2))\r");
     var tries: usize = 0;
-    while (tries < 50) : (tries += 1) {
+    while (tries < 1000) : (tries += 1) {
         seen = first.waitOutput(seen);
         const text = first.text(gpa);
         defer gpa.free(text);
         if (std.mem.indexOf(u8, text, "bm-relay-42") != null) break;
     }
-    try std.testing.expect(tries < 50);
+    try std.testing.expect(tries < 1000);
     frames(&tester, 2);
     if (shot_dir) |d| {
         var buf: [256]u8 = undefined;

@@ -27,6 +27,10 @@ pub const Term = struct {
     agent: ?*agent_terms.Agent = null,
 
     pub fn destroy(x: *Term, gpa: std.mem.Allocator) void {
+        // On Windows closing the console asks the shell to end, and one still
+        // starting misses it: `destroy` then waited for it for ever, and the
+        // window with it. Ended first, there is nothing to miss.
+        if (builtin.os.tag == .windows) x.term.kill();
         x.term.destroy();
         if (x.agent) |g| g.destroy(gpa);
         gpa.free(x.dir);
