@@ -168,7 +168,7 @@ test "a command line runs in the shell chosen, its words left as they are" {
     const ct = @import("../views/changes_test.zig");
     var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
-    try env.put("PATH", "/usr/bin:/bin");
+    if (windows) try env.put("SystemRoot", "C:\\Windows") else try env.put("PATH", "/usr/bin:/bin");
     const a = try ct.makeApp(std.testing.allocator, &env);
     defer ct.freeApp(a);
     // Nothing chosen: the user's shell (PowerShell on Windows).

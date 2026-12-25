@@ -188,3 +188,69 @@ test "Settings → Terminal chooses the shell new terminals and agents' commands
     frames(&tester, 2);
     try std.testing.expectEqualStrings("", a.store.data.shell);
 }
+
+test "on Windows each shell installed answers, and one closed as it starts does not hold the window" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    terminal.library.load(std.testing.allocator, std.testing.io) catch |err| switch (err) {
+        error.GhosttyMissing => return error.SkipZigTest,
+        else => return err,
+    };
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const shells = @import("../app/shells.zig");
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    // This machine's own shells.
+    for ([_][]const u8{ "PATH", "ProgramFiles", "LOCALAPPDATA", "USERPROFILE", "SystemRoot", "ComSpec" }) |name| {
+        const v = (try terminal.library.env(gpa, name)) orelse continue;
+        defer gpa.free(v);
+        try env.put(name, v);
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+    const a = try ct.makeApp(gpa, &env);
+    defer ct.freeApp(a);
+    a.app = &system;
+    a.workspaces.items[0].destroy();
+    a.workspaces.items[0] = state.Workspace.create(gpa, dir);
+    appearance.test_dark = true;
+    defer appearance.test_dark = null;
+    var h: Win = .{ .a = a };
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&h, Win.view), .{ .width = 1400, .height = 860, .theme = t.theme(), .dark = true });
+    defer tester.deinit();
+
+    for (shells.choices) |ch| {
+        // WSL may be there with no Linux in it.
+        if (ch.kind == .wsl or shells.pathOf(a, ch.id) == null) continue;
+        a.store.data.shell = ch.id;
+        terms.newTerminal(a);
+        frames(&tester, 3);
+        const term = a.terms.current().?.term;
+        var seen = term.waitOutput(0);
+        // What is typed never holds the answer itself.
+        term.send(if (ch.kind == .cmd) "echo bm-relay-^4^2\r" else "echo bm-relay-$((40+2))\r");
+        var tries: usize = 0;
+        while (tries < 1000) : (tries += 1) {
+            seen = term.waitOutput(seen);
+            const text = term.text(gpa);
+            defer gpa.free(text);
+            if (std.mem.indexOf(u8, text, "bm-relay-42") != null) break;
+        }
+        try std.testing.expect(tries < 1000);
+        terms.close(a, a.terms.active);
+        frames(&tester, 2);
+        // Closed while it starts, at once and a little later.
+        for ([_]u32{ 0, 30, 150, 400 }) |ms| {
+            terms.newTerminal(a);
+            frames(&tester, 3);
+            if (ms > 0) try io.sleep(.fromMilliseconds(ms), .awake);
+            terms.close(a, a.terms.active);
+            frames(&tester, 2);
+        }
+        try std.testing.expectEqual(@as(usize, 0), a.terms.list.items.len);
+    }
+    a.store.data.shell = "";
+}
