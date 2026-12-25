@@ -123,6 +123,13 @@ pub fn dot(c: *ui.Context, color: ui.Color) void {
     ui.div(c).w(7).h(7).rounded(4).bg(color).end();
 }
 
+/// "Needs you": a session waits on the user (a permission, a question).
+pub fn needsYou(c: *ui.Context) void {
+    const p = ui.div(c).row().h(18).px(6).itemsCenter().rounded(5).bg(t.red_900.alpha(0.15));
+    defer p.end();
+    ui.text(c, "Needs you", .{ .size = 10.5, .weight = .semibold, .color = t.red_900 });
+}
+
 /// A switch: true in the frame it is pressed.
 pub fn switchOn(c: *ui.Context, on: bool) bool {
     const s = ui.div(c).row().w(34).h(20).p(2).rounded(10).bg(if (on) t.accent else t.gray_500).control();

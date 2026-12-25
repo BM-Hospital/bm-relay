@@ -359,6 +359,7 @@ fn prompted(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
         },
     }
     a.notify(a.label(s), if (reply == .err) "Stopped with an error" else "Done");
+    if (finished and !(a.page == .session and a.active == s)) s.unseen = true;
     s.clearPermission();
     defer @import("orchestra.zig").turnEnded(a, s, switch (reply) {
         .err => |e| .{ .failed = e },

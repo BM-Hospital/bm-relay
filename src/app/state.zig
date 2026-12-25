@@ -123,6 +123,9 @@ pub const Session = struct {
     /// shown: the agent starting, then reading the session (`session/load`).
     opening_since: i64 = 0,
     opening_step: enum { starting, reading } = .starting,
+    /// Its turn finished while another session showed: marked "done" in
+    /// the sidebar until it is opened.
+    unseen: bool = false,
     /// Its agent was put down while its turns stayed here (`restIdle`):
     /// opened again, it resumes them rather than replaying them all.
     rested: bool = false,

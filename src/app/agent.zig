@@ -554,7 +554,7 @@ pub fn update(a: *App, s: *Session, params: ?json.Value) void {
     const child = if (from) |f| (if (s.id) |id| !std.mem.eql(u8, f, id) else false) else false;
     if (proto.parentOf(raw) orelse if (child) from else null) |parent| {
         s.target().applyUnder(parent, u, a.now());
-        a.redraw();
+        if (onScreen(a, s)) a.redraw();
         return;
     }
     switch (u) {
@@ -582,9 +582,25 @@ pub fn update(a: *App, s: *Session, params: ?json.Value) void {
     s.target().apply(u, a.now());
     // A replay off screen moves nothing.
     if (s.replay != null) return;
+    // A session off screen draws nothing of it: its row's mark and time
+    // move on with their own clock, and its state changes (done, a
+    // permission asked) redraw where they happen. As Herdr's panes out of
+    // view: twenty agents at work cost the frames of the one shown.
+    if (!onScreen(a, s) and u != .title) return;
     // The list follows its end by itself while the reader is there; one
     // scrolled up to read is left where they are.
     a.redraw();
+}
+
+/// Whether the window shows anything of `s` that its updates change: it is
+/// open or beside the open one, a task of the open lead's (its step shows
+/// how it goes), or Home lists the sessions' last words.
+fn onScreen(a: *const App, s: *const Session) bool {
+    if (a.page != .session or a.active == s or a.beside == s) return true;
+    const lead = a.active orelse return false;
+    const lid = lead.id orelse return false;
+    const pid = s.parent_id orelse return false;
+    return std.mem.eql(u8, lid, pid);
 }
 
 fn permission(a: *App, s: *Session, conn: *rpc.Conn, id: json.Value, params: ?json.Value) void {
