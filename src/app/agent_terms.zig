@@ -12,13 +12,13 @@
 //! `sync_ms`. A command released while no tab shows it ends and goes; one
 //! the user opened stays, as their own terminal, until they close it.
 const std = @import("std");
-const builtin = @import("builtin");
 const terminal = @import("terminal");
 const json = @import("../acp/json.zig");
 const rpc = @import("../acp/rpc.zig");
 const app_mod = @import("app.zig");
 const state = @import("state.zig");
 const terms = @import("terms.zig");
+const shells = @import("shells.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -145,11 +145,12 @@ fn create(a: *App, s: *Session, conn: *rpc.Conn, id: json.Value, params: ?json.V
     defer arena_state.deinit();
     const ar = arena_state.allocator();
     // A command with no arguments is a command line, as agents send it
-    // ("npm test -- --watch=false"): the shell runs it, as Zed's does.
+    // ("npm test -- --watch=false"): the shell chosen in Settings →
+    // Terminal runs it (Git Bash first on Windows), as Zed's does.
     var argv: std.ArrayList([]const u8) = .empty;
     const args = json.array(params, "args");
     if (args.len == 0) {
-        argv.appendSlice(ar, shellFor(command)) catch return;
+        argv.appendSlice(ar, shells.commandLine(a, ar, command)) catch return;
     } else {
         argv.append(ar, command) catch return;
         for (args) |v| if (v == .string) argv.append(ar, v.string) catch return;
@@ -207,21 +208,6 @@ fn create(a: *App, s: *Session, conn: *rpc.Conn, id: json.Value, params: ?json.V
     // line, kept by the terminal until then, is read here.
     t.resize(cols, rows, 8, 17);
     conn.respond(id, .{ .terminalId = g.id });
-}
-
-/// The shell that runs a command line: the user's on Linux and macOS,
-/// PowerShell on Windows.
-fn shellFor(command: []const u8) []const []const u8 {
-    const S = struct {
-        var argv: [4][]const u8 = undefined;
-    };
-    if (builtin.os.tag == .windows) {
-        S.argv = .{ "powershell.exe", "-NoProfile", "-Command", command };
-        return S.argv[0..4];
-    }
-    const sh: []const u8 = if (std.c.getenv("SHELL")) |p| std.mem.span(p) else "/bin/sh";
-    S.argv = .{ sh, "-c", command, "" };
-    return S.argv[0..3];
 }
 
 /// The last `limit` bytes of `text`, from a character's start.

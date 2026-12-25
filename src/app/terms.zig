@@ -10,6 +10,7 @@ const terminal = @import("terminal");
 const app_mod = @import("app.zig");
 const jobs = @import("../host/jobs.zig");
 pub const agent_terms = @import("agent_terms.zig");
+const shells = @import("shells.zig");
 
 const App = app_mod.App;
 
@@ -25,6 +26,8 @@ pub const Term = struct {
     /// An agent's command (ACP `terminal/create`): what it asked and is
     /// owed. Its tab shows only once the user opens it (`agent_terms.show`).
     agent: ?*agent_terms.Agent = null,
+    /// Its program and arguments, kept until the program starts.
+    argv: ?std.heap.ArenaAllocator = null,
 
     pub fn destroy(x: *Term, gpa: std.mem.Allocator) void {
         // On Windows closing the console asks the shell to end, and one still
@@ -32,6 +35,7 @@ pub const Term = struct {
         // window with it. Ended first, there is nothing to miss.
         if (builtin.os.tag == .windows) x.term.kill();
         x.term.destroy();
+        if (x.argv) |*m| m.deinit();
         if (x.agent) |g| g.destroy(gpa);
         gpa.free(x.dir);
         gpa.free(x.folder);
@@ -63,6 +67,8 @@ pub const State = struct {
     focus_next: bool = false,
     /// Why the last terminal could not start.
     err: ?[]const u8 = null,
+    /// The shells installed, looked for once (`shells.found`).
+    shells: ?shells.Found = null,
 
     pub fn current(s: *State) ?*Term {
         if (s.active >= s.list.items.len) return null;
@@ -74,6 +80,7 @@ pub const State = struct {
         s.list.deinit(gpa);
         for (s.agents.items) |x| x.destroy(gpa);
         s.agents.deinit(gpa);
+        if (s.shells) |*f| f.deinit(gpa);
         s.* = .{};
     }
 };
@@ -122,13 +129,18 @@ pub fn newIn(a: *App, dir: []const u8, name: []const u8) void {
         a.gpa.free(own_dir);
         return;
     };
+    // The shell chosen in Settings → Terminal (Git Bash first on Windows).
+    var argv_mem: std.heap.ArenaAllocator = .init(a.gpa);
+    const argv = shells.interactive(a, argv_mem.allocator());
     const term = terminal.Terminal.create(a.gpa, a.io, .{
+        .command = argv,
         .dir = own_dir,
         .theme = light_theme,
         .dark_theme = dark_theme,
         .font_size = 13,
         .on_event = .{ .ctx = a, .func = onEvent },
     }) catch |err| {
+        argv_mem.deinit();
         a.gpa.free(own_dir);
         a.gpa.free(own_name);
         s.library = if (err == error.GhosttyMissing) .missing else .failed;
@@ -139,11 +151,12 @@ pub fn newIn(a: *App, dir: []const u8, name: []const u8) void {
     s.library = .ready;
     const x = a.gpa.create(Term) catch {
         term.destroy();
+        argv_mem.deinit();
         a.gpa.free(own_dir);
         a.gpa.free(own_name);
         return;
     };
-    x.* = .{ .term = term, .dir = own_dir, .folder = own_name };
+    x.* = .{ .term = term, .dir = own_dir, .folder = own_name, .argv = argv_mem };
     s.list.append(a.gpa, x) catch return x.destroy(a.gpa);
     s.active = s.list.items.len - 1;
     s.focus_next = true;
