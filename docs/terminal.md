@@ -36,8 +36,31 @@ If it is found nowhere, the panel offers to download it. The download comes from
 - **Shortcuts:** while the terminal has the keyboard (Linux, Windows), the app's Ctrl shortcuts let the keys through to the shell (Ctrl+K, Ctrl+N, Ctrl+O…). Ctrl+` still toggles the panel. On macOS the app's shortcuts are Command's and do not clash.
 - **Folder menu:** a folder's right-click menu has "Open in terminal".
 
+## Smooth under floods (Herdr's way)
+
+What keeps the window answering while a program prints a lot (a build, `cat` of a big file), in myzig's plugin:
+
+- **Parsing in slices:** the reader parses 16 KB at a time under the lock. Between slices it lets a frame that waits for the lock go first, so a frame never waits more than one slice (about 0.1 ms).
+- **The lock only to copy:** a frame holds the lock only while it copies the screen, then draws from the copy while the reader goes on.
+- **A 30 Hz output clock:** past 4 KB of output between two frames, the view draws 30 frames a second, and output waits for the frame already asked for. A key's echo draws at once.
+- **Measured:** `zig build test -Doptimize=ReleaseFast -Dtest-filter=perf:` in `plugins/terminal`, and `zig build bench` here ("terminal N lines/frame"). A 203×62 terminal takes 0.4–1.2 ms a frame while flooding, and the whole window about 2.5 ms.
+
+## Agents' commands (ACP `terminal/*`)
+
+While Ghostty's library is at hand, bm-relay tells agents it has terminals (`clientCapabilities.terminal`). An agent that runs its commands in the client's then runs them in terminals of bm-relay's (`src/app/agent_terms.zig`):
+
+- **`terminal/create`:** runs the command, with its env and cwd (else the session's folder), in a terminal of its own, started at 120×32 with no tab.
+  - A command with no `args` is a command line, run by the user's shell (`$SHELL -c`; PowerShell on Windows), as Zed does.
+  - `PAGER`, `GIT_PAGER` and `GH_PAGER` are `cat`, so that nothing waits for keys.
+- **`terminal/output`:** the screen and scrollback as text (as the terminal shows them, escapes applied), its last `outputByteLimit` bytes, and the exit status once it has one.
+- **`terminal/wait_for_exit`:** answered when the program exits.
+- **`terminal/kill`:** kills it (its process group on Linux and macOS). The text stays.
+- **`terminal/release`:** ends it and frees it, unless the user opened it in a tab. There it stays theirs until they close it.
+- **The card:** a call whose content names the terminal (`{"type": "terminal"}`) shows what the command printed, at most every 150 ms. **Show in terminal** opens it in a tab of the panel, as a terminal shows it, and it takes keys: a command that asks something can be answered there.
+- **Lifetime:** when the agent stops or its connection goes, its commands with no tab end. A session whose agent still runs a command (a server, a watcher) is not put to rest.
+- **Tests:** `src/app/agent_terms_test.zig` drives `tools/mock-acp.mjs` ("terminal", "terminal kill").
+
 ## Later
 
-- **ACP's terminals:** agents run commands in terminals of the app's own (`terminal/create`, `terminal/output`…), shown live in the thread and in this panel.
 - **Packaging:** ship libghostty-vt next to the executable, so no download is needed.
 - **Keeping terminals across restarts:** reopen their folders.

@@ -334,7 +334,7 @@ fn listCases(turns: usize) !void {
     const list_id = blk: {
         var ids = tester.ctx.scroll_limit.iterator();
         var best: u64 = 0;
-        var most: f32 = 0;
+        var most: f64 = 0;
         while (ids.next()) |e| if (e.value_ptr.* > most) {
             most = e.value_ptr.*;
             best = e.key_ptr.*;
@@ -664,4 +664,50 @@ test "perf: the settings file saved" {
         const put: f64 = @as(f64, @floatFromInt(nowNs() - t1)) / 1e6;
         std.debug.print("store: {d} sessions, save {d:.2} ms, putSession {d:.3} ms\n", .{ n, best, put });
     }
+}
+
+/// A terminal printing `per_frame` lines a frame under a session of
+/// `turns` turns, shown: the whole window's frames as the output comes.
+fn terminalFlood(turns: usize, per_frame: usize) !void {
+    const terminal = @import("terminal");
+    terminal.library.load(std.testing.allocator, io) catch return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const a = try open(gpa, &env);
+    defer ct.freeApp(a);
+    const s = session(a, 1, turns, 25);
+    a.active = s;
+    a.page = .session;
+    // A terminal with no program, fed here as a program's output.
+    const term = try terminal.Terminal.create(gpa, io, .{ .no_program = true });
+    const x = try gpa.create(@import("../app/terms.zig").Term);
+    x.* = .{ .term = term, .dir = try gpa.dupe(u8, "/work/demo"), .folder = try gpa.dupe(u8, "demo") };
+    try a.terms.list.append(gpa, x);
+    a.terms.open = true;
+    var h: Win = .{ .a = a };
+    var tester: ui.Tester = undefined;
+    try window(&tester, &h);
+    defer tester.deinit();
+    var label: [64]u8 = undefined;
+    var st: Stats = .{ .name = try std.fmt.bufPrint(&label, "terminal {d} lines/frame, session {d} turns", .{ per_frame, turns }) };
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    for (0..200) |round| {
+        out.clearRetainingCapacity();
+        for (0..per_frame) |i| try out.print(gpa, "\x1b[32m PASS \x1b[0m src/components/table/column-{d}.test.tsx \x1b[2m({d} ms)\x1b[0m\r\n", .{ round * per_frame + i, i % 97 });
+        const t0 = nowNs();
+        term.feed(out.items);
+        const ap: f64 = @as(f64, @floatFromInt(nowNs() - t0)) / 1e6;
+        frameTimed(&tester, &st, ap);
+    }
+    st.report();
+}
+
+test "perf: a terminal flooding under a session" {
+    if (!opts.bench) return error.SkipZigTest;
+    std.debug.print("\n", .{});
+    try terminalFlood(10, 1);
+    try terminalFlood(10, 300);
+    try terminalFlood(200, 300);
 }

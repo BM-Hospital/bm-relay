@@ -33,6 +33,8 @@ pub const ToolCall = struct {
     location: ?[]const u8 = null,
     /// A command's output, as a terminal shows it (`_meta.terminal_output`).
     term: ?Term = null,
+    /// The client's terminal its content shows (`terminalId`).
+    terminal: ?[]const u8 = null,
 };
 
 /// What a command printed, from the terminal extension Claude Code's adapter
@@ -54,6 +56,7 @@ pub const ToolChange = struct {
     output: ?[]const u8 = null,
     location: ?[]const u8 = null,
     term: ?Term = null,
+    terminal: ?[]const u8 = null,
     /// How the command ended (`_meta.terminal_exit`), when it says.
     exit: ?i64 = null,
 };
@@ -157,6 +160,7 @@ pub fn parseUpdate(a: std.mem.Allocator, u: ?Value) Update {
             .output = if (parts != null) joinText(a, json.array(u, "content")) else null,
             .location = firstLocation(u),
             .term = termOf(u),
+            .terminal = firstTerminal(json.array(u, "content")),
             .exit = json.int(json.at(u, &.{ "_meta", "terminal_exit" }), "exit_code"),
         } };
     }
@@ -208,7 +212,16 @@ pub fn parseToolCall(a: std.mem.Allocator, call: ?Value) ToolCall {
         .output = joinText(a, json.array(call, "content")),
         .location = firstLocation(call),
         .term = termOf(call),
+        .terminal = firstTerminal(json.array(call, "content")),
     };
+}
+
+/// The client's terminal among a call's content (`{"type":"terminal"}`).
+pub fn firstTerminal(parts: []const Value) ?[]const u8 {
+    for (parts) |p| if (std.mem.eql(u8, json.strOr(p, "type", ""), "terminal")) {
+        if (json.str(p, "terminalId")) |t| return t;
+    };
+    return null;
 }
 
 fn firstDiff(parts: []const Value) ?Diff {

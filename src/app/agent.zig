@@ -13,6 +13,7 @@ const transcript = @import("../model/transcript.zig");
 const tools = @import("../model/tools.zig");
 const turns = @import("turns.zig");
 const npx = @import("../host/npx.zig");
+const agent_terms = @import("agent_terms.zig");
 const orchestra = @import("orchestra.zig");
 
 const App = app_mod.App;
@@ -64,6 +65,7 @@ fn sessionOf(a: *App, conn: *rpc.Conn) ?*Session {
 /// Starts the agent of `s` in its folder and opens it there.
 pub fn connect(a: *App, s: *Session, ws: *Workspace, open: Open) void {
     s.setError(null);
+    agent_terms.gone(a, s);
     if (s.conn) |c| c.stop();
     s.conn = null;
     const prof = a.store.agent(s.agent) orelse {
@@ -99,7 +101,7 @@ pub fn connect(a: *App, s: *Session, ws: *Workspace, open: Open) void {
     const op = Op.make(a, s, open);
     op.keep_turns = keep;
     if (spare != null) return greeted(a, conn, op, s);
-    greet(conn, prof.command, .{ .ctx = op, .func = initialized });
+    greet(a, conn, prof.command, .{ .ctx = op, .func = initialized });
 }
 
 /// An agent's process, or why it did not start.
@@ -161,7 +163,11 @@ pub fn refreshModels(a: *App, agent_id: []const u8) usize {
 }
 
 /// Greets an agent's process: `initialize`, answered to `cb`.
-fn greet(conn: *rpc.Conn, command: []const []const u8, cb: rpc.Callback) void {
+fn greet(a: *App, conn: *rpc.Conn, command: []const []const u8, cb: rpc.Callback) void {
+    // Terminals, while Ghostty's library is at hand: an agent that runs
+    // its commands in the client's (`terminal/create`) runs them in
+    // bm-relay's, where the user sees them as a terminal shows them.
+    const has_terms = agent_terms.available(a);
     const fs = .{ .readTextFile = false, .writeTextFile = false };
     const info = .{ .name = "bm-relay", .title = "BM Relay", .version = version };
     // Subagents shown: Codex's adapter then sends what they do, as sessions
@@ -174,9 +180,9 @@ fn greet(conn: *rpc.Conn, command: []const []const u8, cb: rpc.Callback) void {
     // is new rather than all of it again.
     const term = .{ .terminal_output = true, .terminal_output_delta = true };
     if (runsClaudeCode(command))
-        conn.request("initialize", .{ .protocolVersion = 1, .clientCapabilities = .{ .fs = fs, .terminal = false, ._meta = term }, .clientInfo = info }, cb)
+        conn.request("initialize", .{ .protocolVersion = 1, .clientCapabilities = .{ .fs = fs, .terminal = has_terms, ._meta = term }, .clientInfo = info }, cb)
     else
-        conn.request("initialize", .{ .protocolVersion = 1, .clientCapabilities = .{ .fs = fs, .terminal = false, .subagents = .{} }, .clientInfo = info }, cb);
+        conn.request("initialize", .{ .protocolVersion = 1, .clientCapabilities = .{ .fs = fs, .terminal = has_terms, .subagents = .{} }, .clientInfo = info }, cb);
 }
 
 /// Why an agent's command did not start, said so the user can fix it.
@@ -450,6 +456,7 @@ fn fail(a: *App, s: *Session, why: []const u8) void {
     s.opening = false;
     s.dropReplay();
     s.setError(why);
+    agent_terms.gone(a, s);
     if (s.conn) |c| c.stop();
     s.conn = null;
     a.redraw();
@@ -540,6 +547,7 @@ fn onMessage(ctx: *anyopaque, conn: *rpc.Conn, msg: rpc.Incoming) void {
         if (msg.id) |id| return permission(a, s, conn, id, msg.params);
         return;
     }
+    if (msg.id) |id| if (agent_terms.request(a, s, conn, id, msg.method, msg.params)) return;
     if (msg.id) |id| conn.respondError(id, -32601, "Method not found");
 }
 
@@ -548,6 +556,7 @@ pub fn update(a: *App, s: *Session, params: ?json.Value) void {
     defer arena.deinit();
     const raw = json.get(params, "update");
     const u = proto.parseUpdate(arena.allocator(), raw);
+    defer bindCard(a, s, u);
     // A subagent's: stamped with the call that started it (Claude Code), or
     // sent under its own session's id (subagents run as sessions).
     const from = json.str(params, "sessionId");
@@ -590,6 +599,16 @@ pub fn update(a: *App, s: *Session, params: ?json.Value) void {
     // The list follows its end by itself while the reader is there; one
     // scrolled up to read is left where they are.
     a.redraw();
+}
+
+/// A card showing a command run in one of bm-relay's terminals, once the
+/// call is in the transcript: it shows what the command printed so far.
+fn bindCard(a: *App, s: *Session, u: proto.Update) void {
+    switch (u) {
+        .tool_call => |call| if (call.terminal) |tid| agent_terms.bind(a, s, tid, call.id),
+        .tool_change => |ch| if (ch.terminal) |tid| agent_terms.bind(a, s, tid, ch.id),
+        else => {},
+    }
 }
 
 /// Whether the window shows anything of `s` that its updates change: it is
@@ -649,6 +668,7 @@ fn onExited(ctx: *anyopaque, conn: *rpc.Conn, why: []const u8) void {
     const a: *App = @ptrCast(@alignCast(ctx));
     if (a.spare) |sp| if (sp.conn == conn) return drop(a, false);
     const s = sessionOf(a, conn) orelse return;
+    agent_terms.gone(a, s);
     s.conn = null;
     s.opening = false;
     s.clearPermission();
@@ -709,6 +729,10 @@ pub fn restIdle(a: *App, keep: [2]?*Session) void {
             if (s.thread.running() or s.permission != null or s.tally != null or s.opening) continue;
             if (s.isEmpty() or s.id == null or !s.caps.load) continue;
             if (seen(a, s, state.warm)) continue;
+            // A command it started still runs (a server, a watcher): the
+            // agent stays, to read it and end it.
+            if (agent_terms.running(a, s)) continue;
+            agent_terms.gone(a, s);
             conn.stop();
             s.conn = null;
             s.loaded = false;
@@ -769,6 +793,7 @@ pub fn release(a: *App, s: *Session) void {
 pub fn stopAll(a: *App) void {
     drop(a, true);
     for (a.workspaces.items) |w| for (w.sessions.items) |s| if (s.conn) |c| {
+        agent_terms.gone(a, s);
         c.stop();
         s.conn = null;
     };
@@ -897,7 +922,7 @@ pub fn park(a: *App, agent_id: []const u8, ws: *Workspace) void {
     };
     sp.* = .{ .conn = conn, .agent = agent, .command = command, .folder = folder };
     a.spare = sp;
-    greet(conn, prof.command, .{ .ctx = a, .func = spareGreeted });
+    greet(a, conn, prof.command, .{ .ctx = a, .func = spareGreeted });
 }
 
 fn spareGreeted(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {

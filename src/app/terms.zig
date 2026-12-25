@@ -9,6 +9,7 @@ const builtin = @import("builtin");
 const terminal = @import("terminal");
 const app_mod = @import("app.zig");
 const jobs = @import("../host/jobs.zig");
+pub const agent_terms = @import("agent_terms.zig");
 
 const App = app_mod.App;
 
@@ -21,9 +22,13 @@ pub const Term = struct {
     exited: bool = false,
     /// Its title, as the program last set it (OSC 0, 2); empty for none.
     title: []u8 = &.{},
+    /// An agent's command (ACP `terminal/create`): what it asked and is
+    /// owed. Its tab shows only once the user opens it (`agent_terms.show`).
+    agent: ?*agent_terms.Agent = null,
 
-    fn destroy(x: *Term, gpa: std.mem.Allocator) void {
+    pub fn destroy(x: *Term, gpa: std.mem.Allocator) void {
         x.term.destroy();
+        if (x.agent) |g| g.destroy(gpa);
         gpa.free(x.dir);
         gpa.free(x.folder);
         gpa.free(x.title);
@@ -41,6 +46,9 @@ pub const Library = enum { unknown, ready, missing, downloading, failed };
 
 pub const State = struct {
     list: std.ArrayList(*Term) = .empty,
+    /// Agents' commands that no tab shows: run, read and ended at their
+    /// agent's asking, their output shown in the call's card.
+    agents: std.ArrayList(*Term) = .empty,
     active: usize = 0,
     /// The panel shows.
     open: bool = false,
@@ -60,18 +68,20 @@ pub const State = struct {
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         for (s.list.items) |x| x.destroy(gpa);
         s.list.deinit(gpa);
+        for (s.agents.items) |x| x.destroy(gpa);
+        s.agents.deinit(gpa);
         s.* = .{};
     }
 };
 
 /// In dark, the terminal's ground is the panels' (#141415); in light, white.
-const dark_theme: terminal.Theme = blk: {
+pub const dark_theme: terminal.Theme = blk: {
     var th = terminal.Theme.dark;
     th.background = 0x141415;
     th.foreground = 0xededed;
     break :blk th;
 };
-const light_theme: terminal.Theme = blk: {
+pub const light_theme: terminal.Theme = blk: {
     var th = terminal.Theme.light;
     th.background = 0xffffff;
     th.foreground = 0x171717;
@@ -172,11 +182,19 @@ fn indexOf(a: *App, t: *terminal.Terminal) ?usize {
 
 /// A terminal's events, on the main thread. Output redraws only while it
 /// shows: a terminal hidden or in another tab draws nothing.
-fn onEvent(ctx: ?*anyopaque, t: *terminal.Terminal, ev: terminal.Event) void {
+pub fn onEvent(ctx: ?*anyopaque, t: *terminal.Terminal, ev: terminal.Event) void {
     const a: *App = @ptrCast(@alignCast(ctx.?));
-    const i = indexOf(a, t) orelse return;
+    const i = indexOf(a, t) orelse {
+        // An agent's command no tab shows: its card shows what it prints.
+        for (a.terms.agents.items) |x| if (x.term == t) {
+            if (ev == .exit) x.exited = true;
+            agent_terms.onEvent(a, x, ev);
+        };
+        return;
+    };
     const x = a.terms.list.items[i];
     const shown = a.terms.open and a.terms.active == i;
+    if (x.agent != null) agent_terms.onEvent(a, x, ev);
     switch (ev) {
         .output => if (shown) a.redraw(),
         .title => {

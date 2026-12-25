@@ -3,7 +3,9 @@
 // every prompt with a thought, a few tool calls (one asking for approval),
 // an edit, and a Markdown answer streamed in chunks. A prompt saying
 // "subagent" adds a Claude Code style subagent; "spawn", one run as a
-// session of its own; "question", a question for the user.
+// session of its own; "question", a question for the user; "terminal",
+// commands run in the client's terminals (ACP `terminal/*`), when it has
+// them ("terminal kill": one killed while it runs), and nothing else.
 //
 //   Settings → Agents → Add:  node tools/mock-acp.mjs
 import { createInterface } from 'node:readline';
@@ -19,6 +21,9 @@ let nextId = 1000;
 let cancelled = false;
 // The client takes a command's output in pieces (`_meta.terminal_output_delta`).
 let termDelta = false;
+// The client runs commands for it (`clientCapabilities.terminal`).
+let clientTerminal = false;
+const log = (line) => process.env.MOCK_LOG && appendFileSync(process.env.MOCK_LOG, `${line}\n`);
 // Run as Claude Code's adapter ("claude-agent-acp" among its arguments): it
 // takes prompts into the running turn (`_session/steering`).
 const steers = process.argv.includes('claude-agent-acp');
@@ -80,6 +85,11 @@ async function prompt(id, { sessionId, prompt }) {
     { content: 'Write the notes file', status: 'in_progress', priority: 'high' },
     { content: 'Say what changed', status: 'pending', priority: 'medium' },
   ] });
+  if (/terminal/i.test(said) && clientTerminal) {
+    await terminalRun(sessionId, s, /kill/i.test(said));
+    s.running = false;
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
   if (/long command/i.test(said)) {
     // A command far wider than the transcript.
     const call = `long-${Date.now()}`;
@@ -177,6 +187,33 @@ async function prompt(id, { sessionId, prompt }) {
   send({ id, result: { stopReason: cancelled ? 'cancelled' : 'end_turn' } });
 }
 
+// A command run in the client's terminal, as Zed's agents run theirs: the
+// call, `terminal/create`, the terminal in the call's content, then wait
+// for it, read it and let it go. With `kill`, one that would run for a
+// minute, killed first. What it learned goes to MOCK_LOG.
+async function terminalRun(sessionId, s, kill) {
+  const call = `term-${Date.now()}`;
+  const command = kill ? 'sleep 60' : "printf '\\033[32mok\\033[0m one\\n'; printf 'two %s\\n' \"$MOCK_VAR\"; exit 3";
+  update(sessionId, { sessionUpdate: 'tool_call', toolCallId: call, title: command, kind: 'execute', status: 'in_progress', rawInput: { command } });
+  const made = await ask('terminal/create', { sessionId, command, env: [{ name: 'MOCK_VAR', value: 'from-env' }], cwd: s.cwd, outputByteLimit: 4096 });
+  const terminalId = made?.terminalId;
+  log(`created:${terminalId}`);
+  update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: call, content: [{ type: 'terminal', terminalId }] });
+  if (kill) {
+    await sleep(200);
+    await ask('terminal/kill', { sessionId, terminalId });
+  }
+  const exit = await ask('terminal/wait_for_exit', { sessionId, terminalId });
+  log(`exit:${exit?.exitCode}`);
+  const out = await ask('terminal/output', { sessionId, terminalId });
+  log(`output:${JSON.stringify(out?.output)}`);
+  log(`status:${out?.exitStatus?.exitCode}`);
+  await ask('terminal/release', { sessionId, terminalId });
+  const gone = await ask('terminal/output', { sessionId, terminalId });
+  log(`released:${gone === undefined}`);
+  update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: call, status: exit?.exitCode === 0 ? 'completed' : 'failed' });
+}
+
 // A subagent as Claude Code's adapter reports one: its Task call, then
 // its own steps and words stamped with that call's id.
 async function subagent(sessionId, s) {
@@ -237,6 +274,7 @@ rl.on('line', async (line) => {
     case 'initialize':
       clientSubagents = !!params?.clientCapabilities?.subagents;
       termDelta = params?.clientCapabilities?._meta?.terminal_output_delta === true;
+      clientTerminal = params?.clientCapabilities?.terminal === true;
       return send({ id, result: { protocolVersion: 1, agentInfo: { name: 'mock', title: 'Mock agent', version: '0.0.1' },
         agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, delete: {}, resume: {} }, promptCapabilities: { image: true }, mcpCapabilities: { http: true } },
         ...(steers ? { _meta: { steering: { supported: true } } } : {}) } });

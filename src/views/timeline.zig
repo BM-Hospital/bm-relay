@@ -11,6 +11,7 @@ const tools = @import("../model/tools.zig");
 const git = @import("../host/git.zig");
 const t = @import("../design/tokens.zig");
 const comp = @import("../design/components.zig");
+const agent_terms = @import("../app/agent_terms.zig");
 const results = @import("../model/results.zig");
 const diff = @import("diff.zig");
 const agents = @import("agents.zig");
@@ -442,8 +443,6 @@ fn diffRow(c: *ui.Context, lines: []const git.DiffLine, max: ?usize) bool {
 /// A command opened, as Claude Code's own log boxes it: the whole command
 /// after `$`, then what it printed, each with its own copy button.
 fn runCard(a: *App, c: *ui.Context, s: *Session, x: *Tool) void {
-    _ = a;
-    _ = s;
     const pad = ui.div(c).wFull().pl(32).pr(6).pt(2).pb(10);
     defer pad.end();
     const box = ui.div(c).column().wFull().rounded(8).border(t.line).bg(t.background_100).clip();
@@ -451,7 +450,15 @@ fn runCard(a: *App, c: *ui.Context, s: *Session, x: *Tool) void {
     const command = std.mem.trim(u8, tools.field(x, "command") orelse tools.field(x, "cmd") orelse tools.step(x)[1], " \r\n\t");
     // A bar names each part and copies it; the part itself is a column,
     // so its words wrap at the card's width.
+    // Run in one of bm-relay's terminals (ACP `terminal/create`): opened in
+    // a tab, it shows as a terminal does, and takes keys.
+    const term = agent_terms.ofTool(a, s, x.id);
     if (bar(c, "Command", if (x.exit) |code| (if (code != 0) c.print("exit {d}", .{code}) else null) else null, "Copy the command")) @import("myzig").clipboard.writeText(command);
+    if (term) |tm| {
+        const row = ui.div(c).row().wFull().px(12).pb(8);
+        defer row.end();
+        if (comp.outlineButton(c, "Show in terminal", null)) agent_terms.show(a, tm);
+    }
     {
         const d = ui.div(c).column().wFull().px(12).pb(10);
         defer d.end();
