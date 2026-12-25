@@ -272,21 +272,28 @@ pub fn settle(io: Io, ms: u32) void {
 }
 
 fn readLoop(c: *Conn) void {
+    readLines(c);
+    c.p.stdout.close(c.io);
+    // The last this thread does: once the end is handled, the connection
+    // is freed, and at quitting (`settle`) the allocator may go too.
+    if (!mainthread.post(c, ended)) _ = c.refs.fetchSub(1, .acq_rel);
+}
+
+/// Hands over the agent's lines until its output ends.
+fn readLines(c: *Conn) void {
     var buf: [64 * 1024]u8 = undefined;
     var r = c.p.stdout.readerStreaming(c.io, &buf);
     var line: Io.Writer.Allocating = .init(c.gpa);
     defer line.deinit();
     while (true) {
         line.clearRetainingCapacity();
-        _ = r.interface.streamDelimiter(&line.writer, '\n') catch break;
+        _ = r.interface.streamDelimiter(&line.writer, '\n') catch return;
         r.interface.toss(1);
         const text = std.mem.trim(u8, line.written(), " \r\t");
         if (text.len == 0) continue;
         const l = Line.parse(c, text) orelse continue;
         if (!mainthread.post(l, Line.run)) l.free();
     }
-    c.p.stdout.close(c.io);
-    if (!mainthread.post(c, ended)) _ = c.refs.fetchSub(1, .acq_rel);
 }
 
 fn errLoop(c: *Conn, f: Io.File) void {
