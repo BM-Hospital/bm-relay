@@ -111,6 +111,8 @@ pub const App = struct {
     changes: ?changes.State = null,
     /// The editor panel, open on the folder.
     editor: ?@import("../views/editor.zig").State = null,
+    /// The terminals, and the panel under the others that shows them.
+    terms: @import("terms.zig").State = .{},
     settings: settings.State = .{},
     bots: @import("../views/bots.zig").State = .{},
     /// The MCP server lead sessions hand work out through, once one needs it.
@@ -292,6 +294,7 @@ pub const App = struct {
         a.menu_text.deinit(a.gpa);
         if (a.changes) |*c| c.deinit(a.gpa);
         if (a.editor) |*e| e.deinit(a.gpa);
+        a.terms.deinit(a.gpa);
         a.settings.deinit(a.gpa);
         a.bots.deinit(a.gpa);
         a.palette.deinit(a.gpa);

@@ -364,6 +364,7 @@ fn folderMenu(a: *App, c: *ui.Context, w: *Workspace, wi: usize, target: ui.Inte
     if (m.item(if (a.side == .super) "New lead session" else "New session", .{ .icon = "plus" })) newIn(a, w);
     if (m.item(reveal_label, .{ .icon = "folder" })) _ = myzig.shell.openPath(w.path);
     if (m.item("Copy path", .{ .icon = "doc.on.doc" })) myzig.clipboard.writeText(w.path);
+    if (m.item("Open in terminal", .{ .icon = "terminal" })) @import("../app/terms.zig").newIn(a, w.path, w.name);
     m.separator();
     if (m.item("Remove folder", .{ .icon = "trash" })) {
         a.dialog = .{ .remove_folder = wi };
@@ -617,6 +618,7 @@ pub fn header(a: *App, c: *ui.Context) void {
     k.icon(c, "chevron-right", .{ .size = 12, .color = t.gray_600 });
     clipped(c, a.label(s), .{ .size = 13, .weight = .medium });
     editorButton(a, c);
+    terminalButton(a, c);
     repoButton(c, w);
     prButton(c, w);
     branches.button(a, c, w, .{ .menu = &a.menus.branch, .chars = 32, .height = 28 });
@@ -633,6 +635,20 @@ pub fn header(a: *App, c: *ui.Context) void {
         defer m.end();
         sessionItems(a, s, m);
     }
+}
+
+/// Shows the terminal panel (a shell in the folder, the first time), or
+/// hides it; its terminals keep running.
+fn terminalButton(a: *App, c: *ui.Context) void {
+    const on = a.terms.open;
+    const b = ui.div(c).row().h(28).px(10).gap(6).itemsCenter().rounded(6).border(t.alpha_400).hover(t.alpha_200).control();
+    if (on) _ = b.bg(t.alpha_200);
+    const hot = b.hovered() or on;
+    k.icon(c, "terminal", .{ .size = 14, .color = if (hot) t.gray_1000 else t.gray_900 });
+    ui.text(c, "Terminal", .{ .size = 12, .weight = .medium, .color = if (hot) t.gray_1000 else t.gray_900 });
+    b.end();
+    ui.tooltip(c, b.interaction(), c.print("{s} the terminal · Ctrl+`", .{if (on) "Hide" else "Show"}));
+    if (k.press(b)) @import("../app/terms.zig").toggle(a);
 }
 
 /// Opens the editor panel on the folder's files, or closes it.

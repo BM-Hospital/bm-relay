@@ -17,6 +17,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "myzig", .module = myzig_dep.module("myzig") },
             .{ .name = "mainthread", .module = myzig_dep.module("mainthread") },
+            .{ .name = "terminal", .module = myzig_dep.module("terminal") },
         },
     });
     if (win32_res) |res| if (target.result.os.tag == .windows) root.addObjectFile(.{ .cwd_relative = res });
@@ -48,6 +49,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "myzig", .module = bench_dep.module("myzig") },
             .{ .name = "mainthread", .module = bench_dep.module("mainthread") },
+            .{ .name = "terminal", .module = bench_dep.module("terminal") },
         },
     });
     const bench_options = b.addOptions();
