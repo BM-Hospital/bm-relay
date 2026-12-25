@@ -723,6 +723,29 @@ pub fn answerPermission(a: *App, s: *Session, kind: ?[]const u8) void {
 // ---------------------------------------------------------------------------
 // Putting agents down and picking them up.
 
+/// Stops the agent of `s` and what it started, at the user's word: a turn
+/// it runs ends there. The turns stay, and the next prompt, or opening the
+/// session again, starts the agent and goes on (`turns.submit`, `load`).
+pub fn putDown(a: *App, s: *Session) void {
+    const conn = s.conn orelse return;
+    const cut = s.thread.running();
+    agent_terms.gone(a, s);
+    s.conn = null;
+    conn.stop();
+    s.opening = false;
+    s.stopping = null;
+    s.send_after_stop = false;
+    s.clearPermission();
+    s.dropReplay();
+    if (cut) {
+        s.thread.finish(.{ .stop = "cancelled" }, a.now());
+        orchestra.turnEnded(a, s, .stopped);
+    }
+    s.loaded = false;
+    s.rested = s.id != null and s.thread.turns.items.len > 0;
+    a.redraw();
+}
+
 /// Stops the agents of sessions nobody is looking at, that do nothing and
 /// can be loaded again: their turns replay when they are opened.
 pub fn restIdle(a: *App, keep: [2]?*Session) void {
@@ -911,7 +934,7 @@ fn same(sp: *const Spare, agent_id: []const u8, folder: []const u8, command: []c
 /// Starts the agent `agent_id` in `ws`'s folder, ahead of the session that
 /// will take it, unless one is there already.
 pub fn park(a: *App, agent_id: []const u8, ws: *Workspace) void {
-    if (!a.spares) return;
+    if (!a.spares or !a.store.data.keep_spare) return;
     const prof = a.store.agent(agent_id) orelse return;
     if (prof.command.len == 0) return;
     if (a.spare) |sp| {
@@ -967,6 +990,11 @@ fn take(a: *App, s: *Session, ws: *Workspace, command: []const []const u8) ?*rpc
     a.spare = null;
     sp.free(a.gpa);
     return conn;
+}
+
+/// Stops the spare, if there is one.
+pub fn dropSpare(a: *App) void {
+    drop(a, true);
 }
 
 /// Lets the spare go: its process stopped too where `stop`.

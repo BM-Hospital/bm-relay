@@ -372,6 +372,12 @@ pub const Session = struct {
         return s.conn != null and !s.opening;
     }
 
+    /// Its agent is stopped, by the user or as nobody looked, with nothing
+    /// wrong: the next prompt starts it again.
+    pub fn asleep(s: *const Session) bool {
+        return s.conn == null and !s.opening and s.err == null;
+    }
+
     /// A new session whose agent is still starting: a prompt sent now
     /// waits in the queue, and goes once it is up.
     pub fn starting(s: *const Session) bool {

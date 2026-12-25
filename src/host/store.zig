@@ -95,6 +95,17 @@ pub const Mcp = struct {
     off: bool = false,
 };
 
+/// A prompt kept to be used again: `/slug` in the composer puts its text
+/// in the draft.
+pub const Prompt = struct {
+    slug: []const u8,
+    text: []const u8,
+    /// Offered only in this folder, and only with this agent; anywhere,
+    /// with any, when empty.
+    folder: []const u8 = "",
+    agent: []const u8 = "",
+};
+
 /// A bot: one of the agents with a name, a manner of its own (what it is
 /// told before anything else) and, if it was given one, its folder.
 pub const Bot = struct {
@@ -178,6 +189,9 @@ pub const Data = struct {
     /// ids: "git-bash", "pwsh", "cmd", "zsh"…); empty for the first found
     /// (Git Bash on Windows) or the user's $SHELL.
     shell: []const u8 = "",
+    /// An agent is started ahead of the next session (`agent.park`).
+    keep_spare: bool = true,
+    prompts: []const Prompt = &.{},
     /// Snow over the composer.
     snow: bool = true,
     /// The snow's colours, and the working ring's (`fx.Hue`).

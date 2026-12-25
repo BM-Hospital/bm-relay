@@ -48,6 +48,8 @@ pub const Command = union(enum) {
     new_session,
     open_folder,
     settings,
+    running,
+    prompts,
     changes,
     sidebar,
     rename,
@@ -95,6 +97,8 @@ fn entries(a: *App, ar: std.mem.Allocator) []Entry {
     add(&list, ar, .{ .group = "Commands", .icon = "panel-split", .label = if (a.changes != null) "Hide changes" else "Show changes", .keys = ui.keys.label("⌘\\"), .command = .changes });
     add(&list, ar, .{ .group = "Commands", .icon = "panel-left", .label = "Toggle the sidebar", .keys = ui.keys.label("⌘B"), .command = .sidebar });
     add(&list, ar, .{ .group = "Commands", .icon = "settings", .label = "Settings", .keys = ui.keys.label("⌘,"), .command = .settings });
+    add(&list, ar, .{ .group = "Commands", .icon = "activity", .label = "Running agents", .command = .running });
+    add(&list, ar, .{ .group = "Commands", .icon = "bookmark", .label = "Saved prompts", .command = .prompts });
     for (a.workspaces.items, 0..) |w, i| {
         var buf: [512]u8 = undefined;
         add(&list, ar, .{ .group = "Folders", .icon = "folder", .label = w.name, .detail = ar.dupe(u8, app_mod.tilde(a, &buf, w.path)) catch "", .command = .{ .folder = i } });
@@ -135,6 +139,8 @@ fn run(a: *App, e: Entry) void {
         .new_session => sessions.newSession(a),
         .open_folder => sessions.openFolder(a),
         .settings => settings.open(a),
+        .running => settings.openAt(a, .running),
+        .prompts => settings.openAt(a, .prompts),
         .changes => changes.toggle(a),
         .sidebar => a.sidebar_open = !a.sidebar_open,
         .stop => turns.stop(a),

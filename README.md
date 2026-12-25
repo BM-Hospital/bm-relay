@@ -83,6 +83,12 @@ Thử không cần tài khoản: thêm agent giả `node tools/mock-acp.mjs`.
 - ↑/↓ trong ô soạn trống gọi lại prompt đã gửi; Ctrl+1–9 mở session thứ N
   của thư mục, Ctrl+Shift+[ / ] session trước/sau; chuột phải session →
   "Copy as Markdown" chép cả hội thoại
+- Settings → Running agents: agent nào đang chạy, của session nào, bao nhiêu
+  tiến trình, CPU, RAM; Stop tắt agent mà giữ lịch sử, tin nhắn sau tự bật
+  lại. Tắt được agent chạy sẵn cho session kế tiếp ("Keep one agent ready")
+- Settings → Prompts: lưu prompt hay dùng, gõ `/tên` trong ô soạn để chèn;
+  giới hạn được theo thư mục hoặc agent. Nút + → "Save as a prompt…" lưu
+  bản nháp đang soạn
 
 ## Super Agent
 

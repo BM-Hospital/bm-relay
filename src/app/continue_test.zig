@@ -35,7 +35,7 @@ fn flush() void {
 }
 
 /// Runs the main thread's queue until `done(s)`, or ten seconds passed.
-fn until(s: *state.Session, comptime done: fn (*state.Session) bool) !void {
+pub fn until(s: *state.Session, comptime done: fn (*state.Session) bool) !void {
     const W = struct {
         s: *state.Session,
         done: std.atomic.Value(bool) = .init(false),
@@ -58,11 +58,11 @@ fn until(s: *state.Session, comptime done: fn (*state.Session) bool) !void {
     if (w.timed_out) return error.Timeout;
 }
 
-fn isOpen(s: *state.Session) bool {
+pub fn isOpen(s: *state.Session) bool {
     return !s.opening and s.conn != null;
 }
 
-fn answered(s: *state.Session) bool {
+pub fn answered(s: *state.Session) bool {
     return s.thread.turns.items.len > 0 and !s.thread.running() and s.queue.items.len == 0;
 }
 
@@ -77,7 +77,7 @@ var system: myzig.App = undefined;
 
 /// A session on the mock agent, open, in a folder of its own, drawn in a
 /// window; a second agent, "other", the same mock.
-const Setup = struct {
+pub const Setup = struct {
     a: *App,
     s: *state.Session,
     tmp: std.testing.TmpDir,
@@ -85,7 +85,7 @@ const Setup = struct {
     h: Win = undefined,
     tester: ui.Tester = undefined,
 
-    fn init(st: *Setup) !void {
+    pub fn init(st: *Setup) !void {
         if (builtin.os.tag == .windows) return error.SkipZigTest;
         mainthread.init() catch return error.SkipZigTest;
         st.env = try std.testing.environ.createMap(gpa);
@@ -122,7 +122,7 @@ const Setup = struct {
         try st.tester.init(gpa, .init(&st.h, Win.view), .{ .width = 1200, .height = 860, .theme = t.theme(), .dark = true });
     }
 
-    fn deinit(st: *Setup) void {
+    pub fn deinit(st: *Setup) void {
         st.tester.deinit();
         for (st.a.workspaces.items) |w| for (w.sessions.items) |x| if (x.conn) |c| {
             c.stop();
@@ -136,16 +136,16 @@ const Setup = struct {
         st.env.deinit();
     }
 
-    fn log(st: *Setup) ![]u8 {
+    pub fn log(st: *Setup) ![]u8 {
         return st.tmp.dir.readFileAlloc(io, "log", gpa, .limited(1 << 20));
     }
 
-    fn frames(st: *Setup, n: usize) void {
+    pub fn frames(st: *Setup, n: usize) void {
         for (0..n) |_| st.tester.frame();
     }
 
     /// The described control whose label starts with `prefix`, clicked.
-    fn click(st: *Setup, prefix: []const u8) !void {
+    pub fn click(st: *Setup, prefix: []const u8) !void {
         st.tester.ctx.access.enabled = true;
         defer st.tester.ctx.access.enabled = false;
         st.tester.frame();
@@ -159,7 +159,7 @@ const Setup = struct {
     }
 };
 
-fn has(log: []const u8, line: []const u8) !void {
+pub fn has(log: []const u8, line: []const u8) !void {
     if (std.mem.indexOf(u8, log, line) == null) {
         std.debug.print("\nmissing {s} in:\n{s}\n", .{ line, log });
         return error.TestUnexpectedResult;

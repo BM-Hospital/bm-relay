@@ -117,6 +117,7 @@ pub const App = struct {
     /// The terminals, and the panel under the others that shows them.
     terms: @import("terms.zig").State = .{},
     settings: settings.State = .{},
+    running: @import("running.zig").State = .{},
     bots: @import("../views/bots.zig").State = .{},
     /// The MCP server lead sessions hand work out through, once one needs it.
     relay: ?*@import("../host/relay.zig").Server = null,
@@ -299,6 +300,7 @@ pub const App = struct {
         if (a.editor) |*e| e.deinit(a.gpa);
         a.terms.deinit(a.gpa);
         a.settings.deinit(a.gpa);
+        a.running.deinit(a.gpa);
         a.bots.deinit(a.gpa);
         a.palette.deinit(a.gpa);
         if (a.first_prompt) |p| a.gpa.free(p);

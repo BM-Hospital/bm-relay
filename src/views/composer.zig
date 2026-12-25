@@ -383,6 +383,7 @@ fn originLook(it: draft.Item) Look {
         .project => .{ .icon = if (it.command) "terminal" else "folder", .color = t.green_900 },
         .global => .{ .icon = if (it.command) "terminal" else "globe", .color = t.purple_900 },
         .agent => .{ .icon = "bolt", .color = t.amber_700 },
+        .saved => .{ .icon = "bookmark", .color = t.blue_900 },
     };
 }
 
@@ -723,7 +724,7 @@ fn sendButton(a: *App, c: *ui.Context) void {
     const drafted = a.composer.len() > 0 or a.attachments.items.len > 0;
     const stop = running and !drafted;
     // Starting, a new session takes its prompt: it waits for the agent.
-    const ready = if (s) |x| x.live() or x.starting() else false;
+    const ready = if (s) |x| x.live() or x.starting() or x.asleep() else false;
     // A draft typed while it runs goes in the queue; stopping stays a press away.
     if (running and drafted) stopButton(a, c);
     const b = ui.div(c).w(32).h(32).center().rounded(16).bg(if (ready or stop) t.accent else t.gray_500).control();

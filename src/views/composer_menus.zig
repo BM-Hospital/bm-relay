@@ -58,6 +58,11 @@ pub fn attach(a: *App, c: *ui.Context) void {
         }
         // The draft, sent later: in the session, as typed then.
         const drafted = a.composer.len() > 0 or a.attachments.items.len > 0;
+        if (m.item("Save as a prompt…", .{ .icon = "bookmark", .disabled = a.composer.len() == 0 })) {
+            const typed = draft.text(a);
+            defer a.gpa.free(typed);
+            @import("settings/prompts.zig").startWith(a, typed);
+        }
         if (a.active != null) {
             const schedule = @import("../app/schedule.zig");
             m.separator();

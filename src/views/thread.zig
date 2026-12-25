@@ -353,7 +353,7 @@ fn promptActions(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn
     if (can and comp.iconButton(c, "arrow.clockwise", 14, "Send again")) _ = turns.resend(a, s, index, null);
     if (can and comp.iconButton(c, "pencil", 14, "Edit and send again")) turns.startEdit(a, s, index);
     // The turns before it go along; this one waits in the composer, to change.
-    if (comp.iconButton(c, "git-branch", 14, "Edit in a new session")) return sessions.fork(a, s, index, turn.prompt.items);
+    if (comp.iconButton(c, "branch", 14, "Edit in a new session")) return sessions.fork(a, s, index, turn.prompt.items);
     if (comp.iconButton(c, "copy", 14, "Copy")) {
         myzig.clipboard.writeText(turn.prompt.items);
         a.copiedToast("Copied the prompt");
@@ -553,7 +553,7 @@ fn footer(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, answe
     }
     pinButton(a, c, s, index);
     // The conversation up to this answer, in a session of its own.
-    if (!turn.running() and comp.iconButton(c, "git-branch", 14, "Fork from here")) return sessions.fork(a, s, index + 1, null);
+    if (!turn.running() and comp.iconButton(c, "branch", 14, "Fork from here")) return sessions.fork(a, s, index + 1, null);
     if (!turn.timed) return;
     var buf: [128]u8 = undefined;
     var dbuf: [32]u8 = undefined;

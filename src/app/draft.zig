@@ -6,6 +6,7 @@ const myzig = @import("myzig");
 const app_mod = @import("app.zig");
 const state = @import("state.zig");
 const pickers = @import("../host/pickers.zig");
+const prompts = @import("prompts.zig");
 
 const App = app_mod.App;
 
@@ -195,6 +196,7 @@ pub fn originLabel(a: *const App, it: Item) []const u8 {
         .project => if (it.command) "Project command" else "Project skill",
         .global => if (it.command) "Global command" else "Global skill",
         .agent => if (a.active) |s| a.agentName(s.agent) else "Agent",
+        .saved => "Saved prompt",
     };
 }
 
@@ -239,9 +241,15 @@ pub fn items(a: *App, ar: std.mem.Allocator) []Item {
             all.append(ar, .{ .title = sk.name, .detail = sk.description, .insert = "", .origin = pickers.originOf(sk.path, ws.path), .path = sk.path }) catch {};
             names.append(ar, sk.name) catch {};
         }
-        for (pickers.rank(ar, names.items, p.query, 6)) |i| {
+        // The prompts saved in Settings: their text goes in the draft.
+        for (a.store.data.prompts) |pr| {
+            if (!prompts.offered(a, pr, ws.path)) continue;
+            all.append(ar, .{ .title = pr.slug, .detail = prompts.firstLine(pr.text), .insert = pr.text, .origin = .saved }) catch {};
+            names.append(ar, pr.slug) catch {};
+        }
+        for (rankCommands(ar, names.items, all.items, p.query)) |i| {
             var it = all.items[i];
-            it.insert = std.fmt.allocPrint(ar, "/{s} ", .{it.title}) catch continue;
+            if (it.origin != .saved) it.insert = std.fmt.allocPrint(ar, "/{s} ", .{it.title}) catch continue;
             out.append(ar, it) catch {};
         }
     } else {
@@ -255,6 +263,19 @@ pub fn items(a: *App, ar: std.mem.Allocator) []Item {
             }) catch {};
         }
     }
+    return out.items;
+}
+
+/// The six to show: as they match, but the saved prompts first with
+/// nothing typed yet, or an agent's many commands would hide them.
+fn rankCommands(ar: std.mem.Allocator, names: []const []const u8, all: []const Item, query: []const u8) []usize {
+    const max = 6;
+    if (query.len > 0) return pickers.rank(ar, names, query, max);
+    var out: std.ArrayList(usize) = .empty;
+    for ([_]bool{ true, false }) |saved| for (all, 0..) |it, i| {
+        if (out.items.len == max) return out.items;
+        if ((it.origin == .saved) == saved) out.append(ar, i) catch {};
+    };
     return out.items;
 }
 

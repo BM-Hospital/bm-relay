@@ -21,11 +21,18 @@ const limits = @import("limits.zig");
 pub fn submit(a: *App, text_in: []const u8) bool {
     const s = a.active orelse return false;
     const starting = s.starting();
-    if (!s.live() and !starting) return false;
+    const asleep = s.asleep();
+    if (!s.live() and !starting and !asleep) return false;
     const text = std.mem.trim(u8, text_in, " \r\n\t");
     // Sent by the reader: they go to the end, to see it.
     a.to_end = s.key;
     const running = s.thread.running();
+    if (asleep) {
+        // Its agent starts again; the prompt goes once the session is open.
+        if (text.len == 0 and a.attachments.items.len == 0) return false;
+        deliver(a, s, text, a.attachments.toOwnedSlice(a.gpa) catch return false);
+        return true;
+    }
     if (text.len == 0 and a.attachments.items.len == 0) return !running and !starting and sendNext(a, s);
     const images = a.attachments.toOwnedSlice(a.gpa) catch return false;
     // No session yet: the prompt waits for the one it asks the agent for

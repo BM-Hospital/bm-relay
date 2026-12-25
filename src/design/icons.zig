@@ -23,6 +23,8 @@ pub const all = [_]Icon{
     .{ .name = "panel-right", .svg = lucide.svg("panel-right") },
     .{ .name = "panel-split", .svg = lucide.svg("columns-2") },
     .{ .name = "compose", .svg = lucide.svg("square-pen") },
+    .{ .name = "activity", .svg = lucide.svg("activity") },
+    .{ .name = "bookmark", .svg = lucide.svg("bookmark") },
     .{ .name = "search", .svg = lucide.svg("search") },
     .{ .name = "star", .svg = lucide.svg("star") },
     .{ .name = "plus", .svg = lucide.svg("plus") },
