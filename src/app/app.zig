@@ -92,6 +92,11 @@ pub const App = struct {
     rename: ui.TextBuffer = .{},
     /// A prompt being edited in place: its session and turn, and the text.
     prompt_edit: ?state.PromptEdit = null,
+    /// The composer takes the keyboard at its next draw (text was put in it).
+    dock_focus: bool = false,
+    /// ↑ in an empty composer: which sent prompt it shows, counted back
+    /// from the last (1), and in which session.
+    recall: ?struct { session: u64, back: usize } = null,
     /// The folder's local branches, while a branch menu is open.
     branch_list: ?[][]const u8 = null,
     /// The remotes' branches none of those has ("origin/fix"), as it.

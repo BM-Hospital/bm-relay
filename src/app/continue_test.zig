@@ -9,6 +9,7 @@ const mainthread = @import("mainthread");
 const agent = @import("agent.zig");
 const turns = @import("turns.zig");
 const schedule = @import("schedule.zig");
+const sessions = @import("sessions.zig");
 const jobs = @import("../host/jobs.zig");
 const rpc = @import("../acp/rpc.zig");
 const state = @import("state.zig");
@@ -285,4 +286,107 @@ test "the conversation left behind with its ×: the first prompt goes alone" {
     const log = try st.log();
     defer gpa.free(log);
     try has(log, "prompt:plain:fresh start");
+}
+
+test "forked from an answer: a new session takes the turns up to it; the old one stays" {
+    var st: Setup = undefined;
+    try st.init();
+    defer st.deinit();
+    try std.testing.expect(turns.submit(st.a, "fix the login test"));
+    try until(st.s, answered);
+    st.frames(2);
+    try st.click("Fork from here");
+    st.frames(2);
+    const n = st.a.active orelse return error.TestUnexpectedResult;
+    try std.testing.expect(n != st.s);
+    try std.testing.expectEqualStrings("mock", n.agent);
+    const h = n.handoff orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOf(u8, h.text, "fix the login test") != null);
+    try std.testing.expect(st.tester.containsText("sent with your first message"));
+    try until(n, isOpen);
+    try std.testing.expect(turns.submit(st.a, "try it another way"));
+    try until(n, answered);
+    const log = try st.log();
+    defer gpa.free(log);
+    try has(log, "prompt:carried:try it another way");
+    try std.testing.expectEqual(@as(usize, 1), st.s.thread.turns.items.len);
+    // An old prompt edited in a new session: in its composer, to change.
+    sessions.fork(st.a, st.s, 0, "fix the login test");
+    st.frames(2);
+    const e = st.a.active orelse return error.TestUnexpectedResult;
+    try std.testing.expect(e != st.s and e != n);
+    try std.testing.expect(e.handoff == null);
+    const typed = st.a.composer.text(gpa);
+    defer gpa.free(typed);
+    try std.testing.expectEqualStrings("fix the login test", typed);
+}
+
+test "↑ in an empty composer brings back what was sent; ↓ goes back to empty" {
+    var st: Setup = undefined;
+    try st.init();
+    defer st.deinit();
+    try std.testing.expect(turns.submit(st.a, "first"));
+    try until(st.s, answered);
+    try std.testing.expect(turns.submit(st.a, "second"));
+    try until(st.s, struct {
+        fn two(s: *state.Session) bool {
+            return s.thread.turns.items.len == 2 and !s.thread.running();
+        }
+    }.two);
+    st.frames(3);
+    const Expect = struct {
+        fn draft(a: *App, want: []const u8) !void {
+            const got = a.composer.text(gpa);
+            defer gpa.free(got);
+            try std.testing.expectEqualStrings(want, got);
+        }
+    };
+    st.tester.key(.up);
+    st.frames(1);
+    try Expect.draft(st.a, "second");
+    st.tester.key(.up);
+    st.frames(1);
+    try Expect.draft(st.a, "first");
+    // At the first: ↑ stays there.
+    st.tester.key(.up);
+    st.frames(1);
+    try Expect.draft(st.a, "first");
+    st.tester.key(.down);
+    st.frames(1);
+    try Expect.draft(st.a, "second");
+    st.tester.key(.down);
+    st.frames(1);
+    try Expect.draft(st.a, "");
+    // Typed text keeps its arrows.
+    st.a.composer.setText("mine");
+    st.tester.key(.up);
+    st.frames(1);
+    try Expect.draft(st.a, "mine");
+}
+
+test "Ctrl+1–9 opens the folder's sessions as listed; Ctrl+Shift+] the next" {
+    var st: Setup = undefined;
+    try st.init();
+    defer st.deinit();
+    try std.testing.expect(turns.submit(st.a, "one"));
+    try until(st.s, answered);
+    const ws = st.a.workspaces.items[0];
+    const b = state.Session.create(gpa, 2, "mock");
+    try ws.sessions.append(gpa, b);
+    _ = b.thread.begin("two", 1);
+    b.thread.finish(.{ .stop = "end_turn" }, 2);
+    st.frames(1);
+    _ = st.tester.shortcut(.{ .key = '2', .cmd = true });
+    st.frames(1);
+    try std.testing.expectEqual(b, st.a.active.?);
+    _ = st.tester.shortcut(.{ .key = ']', .cmd = true, .shift = true });
+    st.frames(1);
+    try std.testing.expectEqual(st.s, st.a.active.?);
+    _ = st.tester.shortcut(.{ .key = '[', .cmd = true, .shift = true });
+    st.frames(1);
+    try std.testing.expectEqual(b, st.a.active.?);
+    // No ninth: nothing changes.
+    _ = st.tester.shortcut(.{ .key = '9', .cmd = true });
+    st.frames(1);
+    try std.testing.expectEqual(b, st.a.active.?);
 }

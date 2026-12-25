@@ -133,3 +133,64 @@ test "the palette filters and the dialogs ask" {
     tester.frame();
     try std.testing.expect(a.dialog == null);
 }
+
+/// The described control whose label starts with `prefix`, clicked.
+fn clickLabel(tester: *ui.Tester, prefix: []const u8) !void {
+    tester.ctx.access.enabled = true;
+    defer tester.ctx.access.enabled = false;
+    tester.frame();
+    var it = tester.ctx.access.described.iterator();
+    while (it.next()) |e| if (e.value_ptr.label) |l| if (std.mem.startsWith(u8, l, prefix)) {
+        const r = tester.ctx.rects.get(e.key_ptr.*) orelse continue;
+        tester.click(r.x + r.w / 2, r.y + r.h / 2);
+        return;
+    };
+    return error.NotFound;
+}
+
+test "a comment on a diff's line, removed, and sent to the chat" {
+    const gpa = std.testing.allocator;
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const a = try makeApp(gpa, &env);
+    defer freeApp(a);
+    a.changes = .{ .list = git.cloneChanges(gpa, &sample), .loaded = true };
+    var h: Harness = .{ .a = a };
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&h, Harness.view), .{ .width = 600, .height = 700, .theme = t.theme(), .dark = true });
+    defer tester.deinit();
+    a.changes.?.diff_arena = .init(gpa);
+    a.changes.?.diff = git.parseUnified(a.changes.?.diff_arena.?.allocator(), "@@ -1,3 +1,3 @@\n const std = @import(\"std\");\n-pub fn old() void {}\n+pub fn new() void {}\n keep\n");
+    a.changes.?.setOpen(gpa, sample[1]);
+    tester.frame();
+    // The new line's number pressed: a box for the comment on it.
+    try clickLabel(&tester, "Comment on line 2");
+    tester.frame();
+    try std.testing.expect(a.changes.?.review.box != null);
+    try std.testing.expect(tester.containsText("Comment on src/views/changes.zig:2"));
+    tester.typeText("call it fresh");
+    _ = tester.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true });
+    tester.frame();
+    tester.frame();
+    try std.testing.expect(a.changes.?.review.box == null);
+    try std.testing.expectEqual(@as(usize, 1), a.changes.?.review.comments.items.len);
+    try std.testing.expect(tester.containsText("call it fresh"));
+    // Removed from its ×, drawn on.
+    try clickLabel(&tester, "Remove the comment");
+    tester.frame();
+    tester.frame();
+    try std.testing.expectEqual(@as(usize, 0), a.changes.?.review.comments.items.len);
+    try std.testing.expect(!tester.containsText("call it fresh"));
+    // Again, then into the composer for the agent.
+    try clickLabel(&tester, "Comment on line 2");
+    tester.typeText("call it fresh");
+    _ = tester.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true });
+    tester.frame();
+    try tester.clickText("Send to chat");
+    tester.frame();
+    tester.frame();
+    try std.testing.expectEqual(@as(usize, 0), a.changes.?.review.comments.items.len);
+    const sent = a.composer.text(gpa);
+    defer gpa.free(sent);
+    try std.testing.expect(std.mem.indexOf(u8, sent, "src/views/changes.zig:2\n> pub fn new() void {}\ncall it fresh") != null);
+}

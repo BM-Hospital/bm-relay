@@ -77,6 +77,14 @@ Thử không cần tài khoản: thêm agent giả `node tools/mock-acp.mjs`.
   giờ reset; nút + có "Send in 30 minutes / 1 hour / 3 hours / tomorrow at
   9:00" để hẹn giờ gửi bản nháp. Đang có lượt chạy thì tin hẹn vào hàng đợi;
   tin hẹn chỉ giữ khi app còn mở
+- Fork: nút nhánh dưới câu trả lời mở session mới mang hội thoại đến đó;
+  trên prompt cũ, "Edit in a new session" đưa prompt vào ô soạn của session
+  mới, session gốc giữ nguyên
+- Review diff: bấm số dòng trong bảng thay đổi để comment, "Send to chat"
+  đưa mọi comment (file:dòng, dòng code, nhận xét) vào ô soạn
+- ↑/↓ trong ô soạn trống gọi lại prompt đã gửi; Ctrl+1–9 mở session thứ N
+  của thư mục, Ctrl+Shift+[ / ] session trước/sau; chuột phải session →
+  "Copy as Markdown" chép cả hội thoại
 
 ## Super Agent
 

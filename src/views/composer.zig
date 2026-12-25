@@ -423,6 +423,10 @@ fn card(a: *App, c: *ui.Context) void {
         fx.typed(&a.snow, if (rect) |b| b.w else 0, a.composer.len(), caret);
     }
     // Nothing else holds the keyboard: the draft takes it.
+    if (a.dock_focus and a.composer.id != 0) {
+        a.dock_focus = false;
+        c.focus = a.composer.id;
+    }
     if (c.focus == 0 and a.composer.id != 0 and a.dialog == null and !a.viewer.overlay.open and !a.palette.open) c.focus = a.composer.id;
     if (box.clicked() and !focused) c.focus = a.composer.id;
     toolbar(a, c, if (box.interaction().rect) |rect| rect.w else 0);
@@ -441,6 +445,7 @@ fn keys(a: *App, c: *ui.Context, focused: bool) void {
         if (takeKey(c, .escape)) a.picker = null;
         return;
     }
+    if (recall(a, c)) return;
     // While a turn runs: into it now, not after it (an empty draft sends
     // the queue's first).
     if (takeCtrlEnter(c)) {
@@ -488,6 +493,43 @@ fn keys(a: *App, c: *ui.Context, focused: bool) void {
 /// Windows, Up, Down, Tab and Escape come first as a key combination
 /// (`input.shortcut`), which the draft takes as its own (moving the caret,
 /// letting go) unless it is taken here: they never come as a key then.
+/// ↑ in an empty composer shows the prompt sent last, again for the one
+/// before; ↓ goes back the other way, to an empty draft. Only while the
+/// draft is empty or is the prompt it shows: typed text keeps its arrows.
+fn recall(a: *App, c: *ui.Context) bool {
+    const s = a.active orelse return false;
+    const key = c.input.key orelse return false;
+    if (key != .up and key != .down) return false;
+    const turns_all = s.thread.turns.items;
+    const typed = draft.text(a);
+    defer a.gpa.free(typed);
+    const back: usize = if (a.recall) |r| (if (r.session == s.key and r.back >= 1 and r.back <= turns_all.len and
+        std.mem.eql(u8, typed, recalled(turns_all[turns_all.len - r.back]))) r.back else 0) else 0;
+    if (back == 0 and (std.mem.trim(u8, typed, " \r\n\t").len > 0 or a.attachments.items.len > 0)) return false;
+    if (key == .up) {
+        if (back >= turns_all.len) return false;
+        if (!takeKey(c, .up)) return false;
+        a.recall = .{ .session = s.key, .back = back + 1 };
+        draft.setText(a, recalled(turns_all[turns_all.len - back - 1]));
+        return true;
+    }
+    if (back == 0) return false;
+    if (!takeKey(c, .down)) return false;
+    if (back == 1) {
+        a.recall = null;
+        draft.setText(a, "");
+    } else {
+        a.recall = .{ .session = s.key, .back = back - 1 };
+        draft.setText(a, recalled(turns_all[turns_all.len - back + 1]));
+    }
+    return true;
+}
+
+/// A sent prompt as ↑ shows it: what was typed, without what the app sent ahead of it.
+fn recalled(turn: *const @import("../model/transcript.zig").Turn) []const u8 {
+    return std.mem.trim(u8, handoff.strip(turn.prompt.items), " \r\n\t");
+}
+
 pub fn takeKey(c: *ui.Context, k: @typeInfo(@TypeOf(@as(ui.Context, undefined).input.key)).optional.child) bool {
     const in = &c.input;
     if (in.key == k and !in.shift and !in.ctrl and !in.cmd) {

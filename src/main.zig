@@ -206,6 +206,7 @@ test {
     _ = @import("app/shells.zig");
     _ = @import("app/limits.zig");
     _ = @import("app/handoff.zig");
+    _ = @import("app/review.zig");
     _ = @import("app/schedule.zig");
     _ = @import("app/continue_test.zig");
     _ = @import("host/clock.zig");

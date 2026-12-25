@@ -12,6 +12,7 @@ const pickers = @import("../host/pickers.zig");
 const jobs = @import("../host/jobs.zig");
 const tools = @import("../model/tools.zig");
 const store_mod = @import("../host/store.zig");
+const handoff = @import("handoff.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -364,6 +365,38 @@ pub fn startWith(a: *App, agent_id: []const u8, bot_id: ?[]const u8, lead: bool)
     ws.sessions.insert(a.gpa, 0, s) catch return s.destroy();
     show(a, s);
     agent.connect(a, s, ws, .new);
+    a.redraw();
+}
+
+/// A new session on `s`'s agent, in its folder, whose first prompt takes
+/// `s`'s first `upto` turns with it (`handoff`): the conversation forked
+/// there, to try another way; `s` stays as it is. `prompt`, when given,
+/// waits in the composer to be changed and sent (a prompt edited anew).
+pub fn fork(a: *App, s: *Session, upto: usize, prompt: ?[]const u8) void {
+    const ws = a.workspaceOf(s) orelse return;
+    const n_turns = @min(upto, s.thread.turns.items.len);
+    const name = a.agentName(s.agent);
+    const carried = handoff.buildTurns(a.gpa, s.thread.turns.items[0..n_turns], name) catch null;
+    const n = Session.create(a.gpa, a.newKey(), s.agent);
+    if (s.bot) |b| n.bot = a.gpa.dupe(u8, b) catch null;
+    if (s.cwd) |d| n.cwd = a.gpa.dupe(u8, d) catch null;
+    if (carried) |text| {
+        const title = a.gpa.dupe(u8, a.label(s)) catch null;
+        const from = a.gpa.dupe(u8, name) catch null;
+        if (title != null and from != null) {
+            n.handoff = .{ .text = text, .title = title.?, .agent = from.? };
+        } else {
+            a.gpa.free(text);
+            if (title) |x| a.gpa.free(x);
+            if (from) |x| a.gpa.free(x);
+        }
+    }
+    ws.sessions.insert(a.gpa, 0, n) catch return n.destroy();
+    a.page = .session;
+    show(a, n);
+    agent.connect(a, n, ws, .new);
+    if (prompt) |p| @import("draft.zig").setText(a, p);
+    a.toast(if (prompt != null) "Edit it in a new session; the turns before it go along" else "Forked into a new session");
     a.redraw();
 }
 

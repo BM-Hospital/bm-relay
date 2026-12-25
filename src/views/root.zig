@@ -208,4 +208,10 @@ fn shortcuts(a: *App, c: *ui.Context) void {
     if (c.shortcut(.{ .key = '=', .cmd = true }) or c.shortcut(.{ .key = '+', .cmd = true })) appearance.stepTextSize(a, 1);
     if (c.shortcut(.{ .key = '-', .cmd = true })) appearance.stepTextSize(a, -1);
     if (c.shortcut(.{ .key = '0', .cmd = true })) appearance.setTextSize(a, 1);
+    // Ctrl+1–9: the open folder's sessions as the sidebar lists them.
+    inline for ("123456789", 0..) |key, i| {
+        if (c.shortcut(.{ .key = key, .cmd = true })) shell.openNth(a, i);
+    }
+    if (c.shortcut(.{ .key = '[', .cmd = true, .shift = true }) or c.shortcut(.{ .key = '{', .cmd = true, .shift = true })) shell.step(a, -1);
+    if (c.shortcut(.{ .key = ']', .cmd = true, .shift = true }) or c.shortcut(.{ .key = '}', .cmd = true, .shift = true })) shell.step(a, 1);
 }

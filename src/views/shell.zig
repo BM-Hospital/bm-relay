@@ -196,6 +196,46 @@ fn latest(a: *const App, w: *const Workspace) i64 {
     return t_max;
 }
 
+/// The sessions of the open folder as its group lists them (those that
+/// wait on you first), at most `buf.len`: what Ctrl+1–9 and Ctrl+Shift+[
+/// and ] step through.
+pub fn order(a: *const App, buf: []*Session) []*Session {
+    const w = a.workspace() orelse return buf[0..0];
+    var n: usize = 0;
+    for ([_]bool{ true, false }) |first| {
+        for (w.sessions.items) |s| {
+            if (!listed(a, s) or urgent(s) != first) continue;
+            if (n == buf.len) return buf;
+            buf[n] = s;
+            n += 1;
+        }
+    }
+    return buf[0..n];
+}
+
+/// Opens the `i`th session of the open folder's list.
+pub fn openNth(a: *App, i: usize) void {
+    var buf: [64]*Session = undefined;
+    const list = order(a, &buf);
+    if (i < list.len) sessions.select(a, list[i]);
+}
+
+/// Opens the session before (`step` -1) or after (1) the one open, in its
+/// folder's list; round from the end to the start.
+pub fn step(a: *App, by: isize) void {
+    var buf: [64]*Session = undefined;
+    const list = order(a, &buf);
+    if (list.len == 0) return;
+    var at: ?usize = null;
+    for (list, 0..) |s, i| {
+        if (a.active == s) at = i;
+    }
+    const n: isize = @intCast(list.len);
+    const from: isize = if (at) |i| @intCast(i) else if (by > 0) -1 else n;
+    const next: usize = @intCast(@mod(from + by, n));
+    sessions.select(a, list[next]);
+}
+
 fn listedCount(a: *const App, w: *const Workspace) usize {
     var n: usize = 0;
     for (w.sessions.items) |s| {
@@ -417,6 +457,14 @@ fn sessionRow(a: *App, c: *ui.Context, s: *Session) void {
 }
 
 /// A session's menu, from its row (right click or its "…") or its tab.
+/// The whole conversation on the clipboard, as Markdown.
+pub fn copyMarkdown(a: *App, s: *Session) void {
+    const md = @import("../app/handoff.zig").markdown(a.gpa, a.label(s), &s.thread) catch return;
+    defer a.gpa.free(md);
+    myzig.clipboard.writeText(md);
+    a.copiedToast("Copied the conversation as Markdown");
+}
+
 fn sessionMenu(a: *App, c: *ui.Context, s: *Session, menu: *ui.Menu, target: ui.Interaction) void {
     const m = ui.contextMenu(c, menu, target) orelse return;
     defer m.end();
@@ -431,6 +479,9 @@ fn sessionItems(a: *App, s: *Session, m: *ui.MenuPanel) void {
     }
     if (a.active != s and s.id != null) {
         if (m.item("Open beside", .{ .icon = "rectangle.on.rectangle" })) sessions.openBeside(a, s);
+    }
+    if (s.thread.turns.items.len > 0) {
+        if (m.item("Copy as Markdown", .{ .icon = "doc.on.doc" })) copyMarkdown(a, s);
     }
     if (s.id) |id| {
         if (m.item("Copy session id", .{ .icon = "doc.on.doc" })) myzig.clipboard.writeText(id);
