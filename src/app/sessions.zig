@@ -369,6 +369,7 @@ pub fn startWith(a: *App, agent_id: []const u8, bot_id: ?[]const u8, lead: bool)
 
 fn show(a: *App, s: *Session) void {
     a.active = s;
+    s.unseen = false;
     // Its tab shows in the sidebar.
     a.side = s.side();
     if (a.workspaceOf(s)) |w| a.folder = a.workspaceIndex(w);

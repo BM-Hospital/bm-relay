@@ -54,7 +54,11 @@ pub fn apply(a: *App, c: *ui.Context) void {
 
 /// Whether the app shows dark: Windows' App keeps it (read when the system
 /// changes), other platforms ask the desktop.
+/// A test's pick, over the desktop's.
+pub var test_dark: ?bool = null;
+
 fn dark(a: *const App) bool {
+    if (@import("builtin").is_test) if (test_dark) |d| return d;
     if (@import("builtin").target.os.tag == .windows) return a.app.dark;
     return myzig.isDark();
 }

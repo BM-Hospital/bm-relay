@@ -200,6 +200,7 @@ test {
     _ = @import("views/dialogs.zig");
     _ = @import("views/changes_test.zig");
     _ = @import("views/editor_test.zig");
+    _ = @import("views/look_test.zig");
     _ = @import("views/editor_perf_test.zig");
     _ = @import("views/source_perf_test.zig");
     _ = @import("views/timeline.zig");

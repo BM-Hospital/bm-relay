@@ -493,7 +493,9 @@ pub fn spinner(c: *ui.Context, size: f32, color: ui.Color) void {
     const box = ui.div(c).w(size).h(size);
     _ = ui.canvas(c, .{ .w = size, .h = size }, .{}, Arc{ .turn = 0, .color = color }, drawArc);
     box.end();
-    ui.motion.spin(c, box.index, 0.8);
+    // In 12 steps a turn, as Herdr caps its spinners: 15 frames a second
+    // for each where a smooth turn asks every refresh, and as busy to the eye.
+    ui.motion.spinSteps(c, box.index, 0.8, 12);
 }
 
 const Arc = struct { turn: f32, color: ui.Color };

@@ -108,9 +108,9 @@ pub fn sidebar(a: *App, c: *ui.Context) void {
 }
 
 fn navRow(c: *ui.Context, name: []const u8, label: []const u8, keys: []const u8, on: bool, tint: ui.Color) bool {
-    const r = ui.div(c).row().wFull().h(30).px(8).gap(10).itemsCenter().rounded(6).control();
+    const r = ui.div(c).row().wFull().h(30).px(8).gap(10).itemsCenter().rounded(7).control();
     if (on) _ = r.bg(t.alpha_200);
-    _ = r.hover(t.alpha_200);
+    _ = r.hover(t.alpha_100);
     // One quiet colour for all three: a rainbow of icons reads as noise.
     _ = tint;
     k.icon(c, name, .{ .size = 16, .color = if (on) t.gray_1000 else t.gray_900 });
@@ -219,7 +219,7 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
     const total = listedCount(a, w);
     const current = a.folder == wi;
     {
-        const head = ui.div(c).row().wFull().h(30).pl(6).pr(4).gap(8).itemsCenter().rounded(6).control();
+        const head = ui.div(c).row().wFull().h(30).pl(6).pr(4).gap(8).itemsCenter().rounded(7).control();
         const hi = head.interaction();
         _ = head.hover(t.alpha_100);
         if (hi.hovered) c.cursor = .hand;
@@ -266,12 +266,16 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
     ui.div(c).w(1).bg(t.alpha_300).end();
     const list = ui.div(c).column().grow().w(0).pl(4).gap(1);
     defer list.end();
+    // Those that need the user, or finished unseen, first: found without
+    // scrolling; the rest by when they were last updated.
     var n: usize = 0;
-    for (w.sessions.items) |s| {
-        if (!listed(a, s)) continue;
-        if (n == shown) break;
-        n += 1;
-        sessionRow(a, c, s);
+    for ([_]bool{ true, false }) |first| {
+        for (w.sessions.items) |s| {
+            if (!listed(a, s) or urgent(s) != first) continue;
+            if (n == shown) break;
+            n += 1;
+            sessionRow(a, c, s);
+        }
     }
     if (total > recent) {
         const r = ui.div(c).row().wFull().h(28).px(8).itemsCenter().rounded(6).control();
@@ -280,6 +284,29 @@ fn group(a: *App, c: *ui.Context, w: *Workspace, wi: usize) void {
         r.end();
         if (k.press(r)) w.show_all = !w.show_all;
     }
+}
+
+/// It waits on the user, or finished while another session showed.
+fn urgent(s: *const Session) bool {
+    return s.unseen or statusOf(s) == .waiting;
+}
+
+/// A session row's mark, as Herdr's: "Needs you" while it waits on the
+/// user, a spinner while it works, a blue dot once it finished unseen, a
+/// red one when it stopped. False (nothing drawn) when idle.
+fn rowMark(c: *ui.Context, s: *const Session) bool {
+    const st = statusOf(s);
+    switch (st) {
+        .waiting => k.needsYou(c),
+        .running => k.spinner(c, 12),
+        .stopped => k.dot(c, t.red_700),
+        .idle => if (s.unseen) {
+            const d = ui.div(c).w(7).h(7).rounded(4).bg(t.blue_900);
+            d.end();
+            ui.tooltip(c, d.interaction(), "Done");
+        } else return false,
+    }
+    return true;
 }
 
 /// A new session in `w`, of the tab shown.
@@ -347,11 +374,11 @@ fn folderMenu(a: *App, c: *ui.Context, w: *Workspace, wi: usize, target: ui.Inte
 fn sessionRow(a: *App, c: *ui.Context, s: *Session) void {
     c.keyed(s);
     const selected = a.page == .session and a.active == s;
-    const r = ui.div(c).row().wFull().h(30).pl(8).pr(8).gap(6).itemsCenter().rounded(6).control();
+    const r = ui.div(c).row().wFull().h(30).pl(8).pr(8).gap(6).itemsCenter().rounded(7).control();
     const it = r.interaction();
     const menu_open = a.menus.row.isOpen() and a.menus.row.owner == it.id;
-    if (selected or menu_open) _ = r.bg(t.alpha_300);
-    _ = r.hover(t.alpha_200);
+    if (selected or menu_open) _ = r.bg(t.alpha_200);
+    _ = r.hover(t.alpha_100);
     if (it.hovered) c.cursor = .hand;
     // A task another agent handed out, under its lead; a lead, marked.
     if (s.parent_id != null or s.task != null) {
@@ -377,7 +404,7 @@ fn sessionRow(a: *App, c: *ui.Context, s: *Session) void {
                 // Owned as of now, or contextMenu takes it for a row gone and closes it.
                 a.menus.row.owner_frame = c.frame;
             }
-        } else if (!statusMark(c, statusOf(s))) {
+        } else if (!rowMark(c, s)) {
             var buf: [32]u8 = undefined;
             const fresh = s.updated > 0 and a.now() - s.updated < recent_ms;
             ui.text(c, format.ago(&buf, a.now(), s.updated), .{ .size = 12, .weight = if (fresh) .medium else .regular, .color = if (fresh) t.green_900 else t.gray_700 });
