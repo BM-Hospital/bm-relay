@@ -321,7 +321,11 @@ pub const Thread = struct {
                 th.addTool(&t.items, call);
             },
             .tool_change => |ch| if (th.findTool(ch.id)) |tool| th.changeTool(tool, ch),
-            .title => |title| th.title = th.a().dupe(u8, title) catch th.title,
+            // A title made of the blocks the app sends ahead of a prompt
+            // (another agent's conversation) says nothing: not kept.
+            .title => |title| if (!std.mem.startsWith(u8, title, "<previous-conversation") and !std.mem.startsWith(u8, title, "<instructions>")) {
+                th.title = th.a().dupe(u8, title) catch th.title;
+            },
             .usage => |us| th.usage = .{ us.used, us.size },
             .plan => |entries| {
                 const out = th.a().alloc(Plan, entries.len) catch return;
@@ -503,7 +507,7 @@ pub const Thread = struct {
     fn userText(th: *Thread, text_in: []const u8, now: i64) void {
         // The images show as themselves: their marks ("[Image #1]", where
         // they were pasted, on a line of their own or among the words) go.
-        const text = withoutImageMarks(th.a(), text_in);
+        const text = withoutImageMarks(th.a(), @import("../app/handoff.zig").strip(text_in));
         if (th.last()) |t| if (t.items.items.len == 0 and t.ended == null) {
             if (t.timed and t.prompt.items.len > 0) t.prompt.appendSlice(th.a(), "\n\n") catch {};
             t.prompt.appendSlice(th.a(), text) catch {};

@@ -69,6 +69,14 @@ Thử không cần tài khoản: thêm agent giả `node tools/mock-acp.mjs`.
 - Diff gập các đoạn không đổi; đọc file và tìm kiếm không cần hỏi (tắt được
   trong Settings → Behaviour); "Always allow" cho sửa file, xóa, lệnh, web
 - Hiệu ứng tuyết trên ô soạn (đổi màu hoặc tắt trong Settings)
+- Đổi sang agent khác trong menu model giữa chừng: session mới trên agent đó
+  mang theo hội thoại (prompt, câu trả lời, mỗi lệnh một dòng; giữ các lượt
+  mới nhất, khoảng 12k token), gửi kèm tin nhắn đầu; bấm × để bỏ
+- Hết quota (Claude Code "You've hit your limit · resets 3pm", Codex "try
+  again in 2 hours"): nút "Continue after reset" gửi "continue" một giây sau
+  giờ reset; nút + có "Send in 30 minutes / 1 hour / 3 hours / tomorrow at
+  9:00" để hẹn giờ gửi bản nháp. Đang có lượt chạy thì tin hẹn vào hàng đợi;
+  tin hẹn chỉ giữ khi app còn mở
 
 ## Super Agent
 

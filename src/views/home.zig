@@ -209,7 +209,8 @@ fn sessionRows(a: *App, c: *ui.Context, w: *Workspace) usize {
     }
     const count = @min(n, rows_max);
     const now = a.now();
-    const offset = tzOffsetMinutes();
+    // Day headings are in local time.
+    const offset = @import("../host/clock.zig").offsetMinutes(now);
     var heading: ?[]const u8 = null;
     var hbuf: [2][48]u8 = undefined;
     var flip: usize = 0;
@@ -374,26 +375,4 @@ fn step(c: *ui.Context, name: []const u8, title: []const u8, detail: []const u8,
 
 // ---------------------------------------------------------------------------
 
-/// The local time zone's offset from UTC, in minutes, for day headings.
-fn tzOffsetMinutes() i64 {
-    if (builtin.os.tag == .windows) {
-        var tz: TimeZoneInformation = undefined;
-        const r = GetTimeZoneInformation(&tz);
-        if (r == 0xFFFFFFFF) return 0;
-        const extra: i32 = if (r == 2) tz.DaylightBias else tz.StandardBias;
-        return -@as(i64, tz.Bias + extra);
-    }
-    return 0;
-}
 
-const SystemTime = extern struct { a: [8]u16 };
-const TimeZoneInformation = extern struct {
-    Bias: i32,
-    StandardName: [32]u16,
-    StandardDate: SystemTime,
-    StandardBias: i32,
-    DaylightName: [32]u16,
-    DaylightDate: SystemTime,
-    DaylightBias: i32,
-};
-extern "kernel32" fn GetTimeZoneInformation(tz: *TimeZoneInformation) callconv(.winapi) u32;

@@ -28,6 +28,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     // The settings file, written a moment after it changed, off this thread.
     if (a.store.tick()) |due| c.frameIn(due);
     turns.tick(a);
+    @import("../app/schedule.zig").due(a);
     @import("../app/orchestra.zig").tick(a);
 
     const root = ui.div(c).sizeFull().bg(t.background_200);

@@ -15,6 +15,7 @@ const turns = @import("turns.zig");
 const npx = @import("../host/npx.zig");
 const agent_terms = @import("agent_terms.zig");
 const orchestra = @import("orchestra.zig");
+const handoff = @import("handoff.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -428,6 +429,8 @@ fn opened(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             s.loaded = true;
             // Opened to read: at its newest turn.
             a.to_end = s.key;
+            // Sent while it was put down (a scheduled prompt): it goes now.
+            if (s.queue.items.len > 0 and !s.thread.running()) _ = turns.sendNext(a, s);
         },
         .new => {
             const id = json.str(v, "sessionId") orelse return fail(a, s, "The agent gave the session no id.");
@@ -822,8 +825,23 @@ pub fn pickModel(a: *App, agent_id: []const u8, model: []const u8) void {
         s.setOptions(.empty(a.gpa));
         connect(a, s, ws, .new);
     } else {
+        // Another agent: a session of its own, which its first prompt
+        // tells the conversation so far (`handoff`). This one stays.
+        const carried = handoff.build(a.gpa, &s.thread, a.agentName(s.agent)) catch null;
+        const title = a.gpa.dupe(u8, a.label(s)) catch null;
+        const from = a.gpa.dupe(u8, a.agentName(s.agent)) catch null;
         @import("sessions.zig").newSessionIn(a, ws);
-        a.toast(a.print("New session on {s}", .{a.agentName(agent_id)}));
+        if (carried != null and title != null and from != null and a.active != null and a.active.? != s) {
+            const n = a.active.?;
+            if (n.handoff) |h| h.deinit(a.gpa);
+            n.handoff = .{ .text = carried.?, .title = title.?, .agent = from.? };
+            a.toast(a.print("New session on {s}, with this conversation", .{a.agentName(agent_id)}));
+        } else {
+            if (carried) |x| a.gpa.free(x);
+            if (title) |x| a.gpa.free(x);
+            if (from) |x| a.gpa.free(x);
+            a.toast(a.print("New session on {s}", .{a.agentName(agent_id)}));
+        }
     }
     a.redraw();
 }

@@ -204,6 +204,11 @@ test {
     _ = @import("views/terminal_test.zig");
     _ = @import("app/agent_terms_test.zig");
     _ = @import("app/shells.zig");
+    _ = @import("app/limits.zig");
+    _ = @import("app/handoff.zig");
+    _ = @import("app/schedule.zig");
+    _ = @import("app/continue_test.zig");
+    _ = @import("host/clock.zig");
     _ = @import("views/editor_perf_test.zig");
     _ = @import("views/source_perf_test.zig");
     _ = @import("views/timeline.zig");

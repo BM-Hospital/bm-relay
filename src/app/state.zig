@@ -67,6 +67,38 @@ pub const Queued = struct {
     }
 };
 
+/// A prompt to send at a time (`schedule.zig`): picked by the user, or
+/// "continue" once the agent's usage limit resets.
+pub const Scheduled = struct {
+    text: []u8,
+    images: []Attachment,
+    /// When it goes, in milliseconds UTC.
+    at: i64,
+    /// Asked for by the limit's banner: "continue" once it resets.
+    after_limit: bool = false,
+
+    pub fn deinit(q: Scheduled, gpa: std.mem.Allocator) void {
+        gpa.free(q.text);
+        for (q.images) |i| i.deinit(gpa);
+        gpa.free(q.images);
+    }
+};
+
+/// The conversation of another session, on another agent, that goes to
+/// this one's agent ahead of its first prompt (`handoff.zig`).
+pub const Handoff = struct {
+    text: []u8,
+    /// Where it came from, as the composer names it.
+    title: []u8,
+    agent: []u8,
+
+    pub fn deinit(h: Handoff, gpa: std.mem.Allocator) void {
+        gpa.free(h.text);
+        gpa.free(h.title);
+        gpa.free(h.agent);
+    }
+};
+
 /// A tool call waiting for the user's approval.
 pub const Pending = struct {
     arena: std.heap.ArenaAllocator,
@@ -150,6 +182,13 @@ pub const Session = struct {
     tally: ?Tally = null,
     steering: std.ArrayList([]u8) = .empty,
     queue: std.ArrayList(Queued) = .empty,
+    /// Prompts to send later, soonest first.
+    scheduled: std.ArrayList(Scheduled) = .empty,
+    /// Its agent's last turn ended on its usage limit: when that resets
+    /// (ms UTC; 0 when it did not say), until a turn goes again.
+    limit: ?i64 = null,
+    /// Another session's conversation, for its agent's first prompt.
+    handoff: ?Handoff = null,
     /// The turn whose question the user skipped.
     skipped: ?usize = null,
     grants: std.ArrayList([]u8) = .empty,
@@ -230,6 +269,9 @@ pub const Session = struct {
         s.steering.deinit(gpa);
         for (s.queue.items) |q| q.deinit(gpa);
         s.queue.deinit(gpa);
+        for (s.scheduled.items) |q| q.deinit(gpa);
+        s.scheduled.deinit(gpa);
+        if (s.handoff) |h| h.deinit(gpa);
         s.clearGrants();
         s.grants.deinit(gpa);
         var ids = s.allowed_ahead.keyIterator();

@@ -19,6 +19,8 @@ const viewer = @import("viewer.zig");
 const comp = @import("../design/components.zig");
 const fx = @import("../design/fx.zig");
 const menus = @import("composer_menus.zig");
+const schedule = @import("../app/schedule.zig");
+const handoff = @import("../app/handoff.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -53,10 +55,15 @@ pub fn draw(a: *App, c: *ui.Context) void {
 /// the queue.
 fn dock(a: *App, c: *ui.Context, s: *Session) void {
     const handed = handedOut(a, c.alloc(), s);
-    if (s.thread.recovery == null and s.steering.items.len == 0 and s.queue.items.len == 0 and handed.len == 0) return;
+    const limited = s.limit != null and !s.thread.running();
+    if (s.thread.recovery == null and s.steering.items.len == 0 and s.queue.items.len == 0 and handed.len == 0 and
+        s.scheduled.items.len == 0 and !limited and s.handoff == null) return;
     const d = ui.div(c).column().wFull().px(6);
     defer d.end();
     for (handed) |task| taskRow(a, c, task);
+    if (s.handoff != null) if (handoffRow(a, c, s)) return;
+    if (limited) if (limitRow(a, c, s)) return;
+    if (scheduledRows(a, c, s)) return;
     if (s.thread.recovery) |r| {
         const row = dockRow(c);
         defer row.end();
@@ -217,6 +224,93 @@ fn taskRow(a: *App, c: *ui.Context, task: *orchestra.Task) void {
 fn firstOf(text: []const u8) []const u8 {
     const line = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
     return line[0..@min(line.len, 120)];
+}
+
+/// The conversation the first prompt takes to this session's agent, from
+/// the session switched from; × leaves it behind. True when it was.
+fn handoffRow(a: *App, c: *ui.Context, s: *Session) bool {
+    const h = s.handoff orelse return false;
+    c.keyed(@as(u32, 0x4a0d));
+    const row = dockRow(c);
+    defer row.end();
+    label(c, "Context");
+    const n = handoff.tokens(h.text);
+    const size = if (n < 1000) c.print("~{d} tokens", .{n}) else c.print("~{d}k tokens", .{(n + 500) / 1000});
+    clippedText(c, c.print("“{s}” with {s} · {s}, sent with your first message", .{ h.title, h.agent, size }));
+    if (smallButton(c, "x", "", "Start without it")) {
+        h.deinit(a.gpa);
+        s.handoff = null;
+        a.redraw();
+        return true;
+    }
+    return false;
+}
+
+/// The agent's usage ran out: when it resets, and "continue" sent then,
+/// at a press. Nothing is scheduled until it is pressed.
+fn limitRow(a: *App, c: *ui.Context, s: *Session) bool {
+    const reset = s.limit orelse return false;
+    if (schedule.limitOne(s) != null) return false; // shown with the scheduled
+    c.keyed(@as(u32, 0x11a1));
+    const row = dockRow(c);
+    defer row.end();
+    comp.icon(c, "clock", .{ .size = 13, .color = t.amber_900 });
+    const known = reset > a.now();
+    clippedText(c, if (known) c.print("Usage limit reached · resets {s}", .{schedule.when(a, reset)}) else "Usage limit reached");
+    if (known) {
+        if (smallButton(c, "arrow-up", "Continue after reset", "Sends “continue” a second after the limit resets")) schedule.continueAfterLimit(a, s, reset);
+    } else if (smallButton(c, "arrow-up", "Continue in 1 hour", "It did not say when its limit resets")) {
+        schedule.continueAfterLimit(a, s, a.now() + 60 * 60_000 - schedule.after_reset_ms);
+    }
+    if (smallButton(c, "x", "", "Dismiss")) {
+        s.limit = null;
+        a.redraw();
+        return true;
+    }
+    return false;
+}
+
+/// Prompts waiting for their time: Send now, ×. True when one was taken.
+fn scheduledRows(a: *App, c: *ui.Context, s: *Session) bool {
+    var cancel: ?usize = null;
+    var now: ?usize = null;
+    for (s.scheduled.items, 0..) |q, i| {
+        c.keyed(@as(u64, 0x5c4ed000) + i);
+        const row = dockRow(c);
+        const hot = row.hovered();
+        _ = row.hover(t.alpha_100);
+        comp.icon(c, "clock", .{ .size = 13, .color = t.gray_900 });
+        ui.text(c, schedule.when(a, q.at), .{ .size = 12, .color = t.gray_700 });
+        const line = q.text[0 .. std.mem.indexOfScalar(u8, q.text, '\n') orelse q.text.len];
+        clippedText(c, if (q.after_limit) "“continue”, after the limit resets" else if (line.len > 0) line else "Images");
+        if (hot and smallButton(c, "arrow-up", "Send now", "")) now = i;
+        if (smallButton(c, "x", "", "Cancel")) cancel = i;
+        row.end();
+    }
+    if (cancel) |i| {
+        schedule.cancel(a, s, i);
+        return true;
+    }
+    if (now) |i| {
+        schedule.sendNow(a, s, i);
+        return true;
+    }
+    return false;
+}
+
+/// A small button of a dock row: an icon, and words when given.
+fn smallButton(c: *ui.Context, icon: []const u8, words: []const u8, tip: []const u8) bool {
+    const b = if (words.len > 0)
+        ui.div(c).row().h(22).px(8).gap(4).itemsCenter().rounded(6).border(t.line).hover(t.alpha_200).control()
+    else
+        ui.div(c).w(20).h(20).center().rounded(5).control().hover(t.alpha_200);
+    comp.icon(c, icon, .{ .size = 12, .color = t.gray_1000 });
+    if (words.len > 0) ui.text(c, words, .{ .size = 12, .color = t.gray_1000 });
+    b.end();
+    if (tip.len > 0) ui.tooltip(c, b.interaction(), tip);
+    // Its tooltip as its name for a screen reader (and the tests).
+    if (tip.len > 0 or words.len > 0) c.describe(b.interaction().id, .{ .role = .button, .label = if (words.len > 0) words else tip });
+    return comp.press(b);
 }
 
 fn dockRow(c: *ui.Context) ui.Div {

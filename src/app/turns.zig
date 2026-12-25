@@ -14,6 +14,7 @@ const agent = @import("agent.zig");
 const App = app_mod.App;
 const Session = state.Session;
 const draft = @import("draft.zig");
+const limits = @import("limits.zig");
 
 /// Sends the composer's text and attachments: a new turn, or while one
 /// runs, steering (fx) or the queue. False when nothing could take it.
@@ -122,6 +123,37 @@ fn steeredNow(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
     // a turn of its own after the work so far.
     s.thread.apply(.{ .user_text = op.text }, a.now());
     a.to_end = s.key;
+}
+
+/// Sends `text` (with `images`, taken) in `s` as the user would, whatever
+/// its agent is doing: now when it is idle, after the turn when one runs,
+/// once it is up when it starts or was put down. Scheduled prompts go so.
+pub fn deliver(a: *App, s: *Session, text: []const u8, images: []state.Attachment) void {
+    if (s.live() and s.id != null and !s.thread.running()) {
+        _ = startTurn(a, s, text, images);
+        return;
+    }
+    const own = a.gpa.dupe(u8, text) catch {
+        for (images) |x| x.deinit(a.gpa);
+        a.gpa.free(images);
+        return;
+    };
+    s.queue.append(a.gpa, .{ .text = own, .images = images }) catch {
+        a.gpa.free(own);
+        for (images) |x| x.deinit(a.gpa);
+        a.gpa.free(images);
+        return;
+    };
+    if (s.live() and s.id == null) {
+        agent.create(a, s);
+    } else if (s.conn == null) {
+        // Put down, or its agent gone: started again, the queue goes once
+        // the session is open.
+        const ws = a.workspaceOf(s) orelse return;
+        s.loaded = true;
+        agent.connect(a, s, ws, if (s.id != null) .load else .new);
+    }
+    a.redraw();
 }
 
 pub fn sendNext(a: *App, s: *Session) bool {
@@ -275,6 +307,14 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
     defer arena.deinit();
     const ar = arena.allocator();
     var blocks = std.json.Array.init(ar);
+    // Another agent's conversation, switched from: ahead of the first
+    // prompt, as the instructions are; the thread shows what was typed.
+    if (s.handoff) |h| if (s.thread.turns.items.len == 0) {
+        var o: std.json.ObjectMap = .empty;
+        o.put(ar, "type", .{ .string = "text" }) catch {};
+        o.put(ar, "text", .{ .string = ar.dupe(u8, h.text) catch h.text }) catch {};
+        blocks.append(.{ .object = o }) catch {};
+    };
     // An agent that takes no instructions with its session is told them
     // ahead of its first prompt; the thread shows only what was typed.
     if (s.thread.turns.items.len == 0 and !agent.takesInstructions(a, s)) {
@@ -315,6 +355,11 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
     }
 
     const turn = s.thread.begin(text, a.now());
+    if (s.handoff) |h| {
+        h.deinit(a.gpa);
+        s.handoff = null;
+    }
+    s.limit = null;
     for (images) |img| {
         if (img.isFile()) s.thread.keepFile(turn, img.name, img.path) else s.thread.keepImage(turn, img.mime, img.bytes);
     }
@@ -332,6 +377,21 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
     conn.request("session/prompt", .{ .sessionId = id, .prompt = json.Value{ .array = blocks } }, .{ .ctx = Op.make(a, s), .func = prompted });
     a.redraw();
     return true;
+}
+
+/// The last turn's closing words when they are an agent saying it ran out
+/// of usage ("You've hit your limit · resets 3pm"): short, naming the
+/// limit and when it lifts. Empty otherwise.
+fn lastWords(s: *Session) []const u8 {
+    const turn = s.thread.last() orelse return "";
+    const items = turn.items.items;
+    if (items.len == 0 or items[items.len - 1] != .text) return "";
+    const words = std.mem.trim(u8, items[items.len - 1].text.items, " \r\n\t");
+    if (words.len > 400 or !limits.isLimit(words)) return "";
+    const lifts = limits.indexOfIgnoreCase(words, "reset") != null or
+        limits.indexOfIgnoreCase(words, "try again") != null or
+        std.mem.indexOfScalar(u8, words, '|') != null;
+    return if (lifts) words else "";
 }
 
 fn firstLine(t: []const u8) []const u8 {
@@ -358,7 +418,17 @@ fn prompted(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             s.thread.finish(.{ .stop = reason }, a.now());
         },
     }
-    a.notify(a.label(s), if (reply == .err) "Stopped with an error" else "Done");
+    // Out of usage: the composer offers to go on once it resets.
+    const said = switch (reply) {
+        .err => |e| if (limits.isLimit(e)) e else "",
+        .ok => lastWords(s),
+        .gone => "",
+    };
+    if (said.len > 0) {
+        const now = a.now();
+        s.limit = limits.resetAt(said, now, @import("../host/clock.zig").offsetMinutes(now)) orelse 0;
+    }
+    a.notify(a.label(s), if (s.limit != null) "Usage limit reached" else if (reply == .err) "Stopped with an error" else "Done");
     if (finished and !(a.page == .session and a.active == s)) s.unseen = true;
     s.clearPermission();
     defer @import("orchestra.zig").turnEnded(a, s, switch (reply) {
