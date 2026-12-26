@@ -71,6 +71,8 @@ pub const State = struct {
 
     // Codex's and OpenCode's: the agent, started to list and delete.
     conn: ?*rpc.Conn = null,
+    /// Whether the page shows: its agent stops a while after (`idle`).
+    away: @import("idle.zig").Away = .{},
     ready: bool = false,
     agent: [64]u8 = undefined,
     agent_len: usize = 0,

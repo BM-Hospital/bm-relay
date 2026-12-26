@@ -160,6 +160,8 @@ pub const Session = struct {
     /// Its agent was put down while its turns stayed here (`restIdle`):
     /// opened again, it resumes them rather than replaying them all.
     rested: bool = false,
+    /// Since when nobody uses it (ms), while its agent runs; else 0 (`idle`).
+    idle_since: i64 = 0,
     thread: transcript.Thread,
     /// The turns the agent replays as a session it already showed loads
     /// again: the old ones stay on screen until the new ones are all in.

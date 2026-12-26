@@ -43,6 +43,8 @@ pub const State = struct {
     choice_path: [512]u8 = undefined,
     choice_path_len: usize = 0,
     conn: ?*rpc.Conn = null,
+    /// Whether the tab shows: its agent stops a while after (`idle`).
+    away: @import("idle.zig").Away = .{},
     /// The agent answered `initialize`: it takes `session/list`.
     ready: bool = false,
     /// It takes `session/delete` too.

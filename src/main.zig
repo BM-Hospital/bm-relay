@@ -227,6 +227,7 @@ test {
     _ = @import("app/rewind.zig");
     _ = @import("app/rewind_test.zig");
     _ = @import("app/drafts_test.zig");
+    _ = @import("app/idle_test.zig");
     _ = @import("views/agents_test.zig");
     _ = @import("model/results.zig");
     _ = @import("app/pins.zig");

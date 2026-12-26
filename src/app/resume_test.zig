@@ -210,6 +210,7 @@ test "a new session takes the agent started ahead of it" {
     const log_path = try std.fs.path.join(gpa, &.{ dir_path, "log" });
     defer gpa.free(log_path);
     try env.put("MOCK_LOG", log_path);
+    try env.put("MOCK_QUICK", "1");
     const mock = try std.Io.Dir.cwd().realPathFileAlloc(io, "tools/mock-acp.mjs", gpa);
     defer gpa.free(mock);
 
@@ -224,12 +225,18 @@ test "a new session takes the agent started ahead of it" {
     ws.path = try gpa.dupe(u8, dir_path);
     ws.name = std.fs.path.basename(ws.path);
 
-    // The first session starts its agent cold, then one more ahead.
+    // The first session starts its agent cold; written in, one more ahead.
     const one = state.Session.create(gpa, 1, "mock");
     try ws.sessions.append(gpa, one);
     agent.connect(a, one, ws, .new);
     if (one.conn == null) return error.SkipZigTest; // no node
     try untilOpen(one);
+    try std.testing.expect(a.spare == null);
+    a.active = one;
+    defer a.active = null;
+    a.store.data.mute = true;
+    try std.testing.expect(@import("turns.zig").submit(a, "first"));
+    try until(one, settled);
     const sp = a.spare orelse return error.TestUnexpectedResult;
     const ahead = sp.conn;
     try until(one, spareGreeted);
@@ -239,17 +246,18 @@ test "a new session takes the agent started ahead of it" {
     agent.connect(a, two, ws, .new);
     try std.testing.expect(two.conn == ahead);
     try std.testing.expect(two.live());
-    // And one more starts ahead.
-    try std.testing.expect(a.spare != null and a.spare.?.conn != ahead);
-    try std.testing.expect(a.spare.?.conn != one.conn);
-    try until(one, spareGreeted);
+    // Nobody wrote in it: none starts ahead of the one after.
+    try std.testing.expect(a.spare == null);
     agent.stopAll(a);
     rpc.settle(io, 5000);
-    try std.testing.expect(a.spare == null);
-    // Two processes greeted for the sessions, one for the spare left.
+    // Two processes greeted, one for each session.
     const log = try methods(tmp.dir);
     defer gpa.free(log);
-    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, log, "initialize"));
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, log, "initialize"));
+}
+
+fn settled(s: *state.Session) bool {
+    return s.id != null and !s.thread.running() and s.queue.items.len == 0 and s.tally == null;
 }
 
 fn spareGreeted(s: *state.Session) bool {

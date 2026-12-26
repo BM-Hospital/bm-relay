@@ -29,6 +29,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     if (a.store.tick()) |due| c.frameIn(due);
     if (@import("../app/drafts.zig").tick(a)) |due| c.frameIn(due);
     turns.tick(a);
+    @import("../app/idle.zig").frame(a);
     @import("../app/rewind.zig").due(a);
     @import("../app/awake.zig").update(a);
     @import("../app/schedule.zig").due(a);
