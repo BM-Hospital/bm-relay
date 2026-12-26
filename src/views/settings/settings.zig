@@ -1,5 +1,5 @@
 //! Settings: the frame and its pages (agents, models, behaviour,
-//! appearance, MCP servers, skills, usage, about). A list of pages down
+//! saved prompts, running agents, appearance, MCP servers, skills…). A list of pages down
 //! the left, the chosen page in a reading column on the right. Every
 //! change is saved at once.
 const std = @import("std");
@@ -17,7 +17,7 @@ const skills = @import("skills.zig");
 const usage = @import("usage.zig");
 const about = @import("about.zig");
 
-pub const Section = enum { agents, models, behaviour, appearance, editor, terminal, mcp, skills, storage, usage, about };
+pub const Section = enum { agents, models, behaviour, prompts, running, appearance, editor, terminal, mcp, skills, storage, usage, about };
 
 const Tint = enum { blue, amber, green, pink, teal, purple, gray };
 
@@ -25,6 +25,8 @@ const sections = [_]struct { Section, []const u8, []const u8, Tint }{
     .{ .agents, "Agents", "user", .blue },
     .{ .models, "Models", "bolt", .amber },
     .{ .behaviour, "Behaviour", "shield", .green },
+    .{ .prompts, "Prompts", "bookmark", .blue },
+    .{ .running, "Running agents", "activity", .teal },
     .{ .appearance, "Appearance", "sun.max", .pink },
     .{ .editor, "Editor", "code", .purple },
     .{ .terminal, "Terminal", "terminal", .gray },
@@ -77,6 +79,17 @@ pub const State = struct {
     mcp_target: ui.TextBuffer = .{},
     mcp_vars: ui.TextBuffer = .{},
 
+    /// The saved prompt being edited, as for agents.
+    prompt_edit: ?usize = null,
+    prompt_slug: ui.TextBuffer = .{},
+    prompt_text: ?ui.TextArea = null,
+    /// Where it is offered: the choices of the two boxes (0: everywhere,
+    /// every agent), and the folder it is kept to, if one.
+    prompt_here: usize = 0,
+    prompt_here_box: ui.SelectState = .{},
+    prompt_agent: usize = 0,
+    prompt_agent_box: ui.SelectState = .{},
+
     /// The list of choices open on the Models page, and the row it is for.
     menu: ui.Menu = .{},
     menu_agent: usize = 0,
@@ -90,6 +103,8 @@ pub const State = struct {
         s.clearNote(gpa);
         if (s.instructions) |*x| x.deinit();
         s.instructions = null;
+        if (s.prompt_text) |*x| x.deinit();
+        s.prompt_text = null;
         if (s.task_folder) |x| gpa.free(x);
         s.task_folder = null;
     }
@@ -142,7 +157,7 @@ fn back(a: *App) void {
 }
 
 pub fn draw(a: *App, c: *ui.Context) void {
-    if (!a.settings.menu.isOpen() and a.settings.agent_edit == null and a.settings.mcp_edit == null and
+    if (!a.settings.menu.isOpen() and a.settings.agent_edit == null and a.settings.mcp_edit == null and a.settings.prompt_edit == null and
         c.shortcut(.{ .key = ui.Shortcut.escape })) back(a);
 
     const frame = ui.div(c).row().grow().wFull();
@@ -160,6 +175,8 @@ pub fn draw(a: *App, c: *ui.Context) void {
         .agents => agents.draw(a, c),
         .models => models.draw(a, c),
         .behaviour => behaviour.draw(a, c),
+        .prompts => @import("prompts.zig").draw(a, c),
+        .running => @import("running.zig").draw(a, c),
         .appearance => appearance.draw(a, c),
         .editor => @import("editor.zig").draw(a, c),
         .terminal => @import("terminal.zig").draw(a, c),

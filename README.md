@@ -69,6 +69,26 @@ Thử không cần tài khoản: thêm agent giả `node tools/mock-acp.mjs`.
 - Diff gập các đoạn không đổi; đọc file và tìm kiếm không cần hỏi (tắt được
   trong Settings → Behaviour); "Always allow" cho sửa file, xóa, lệnh, web
 - Hiệu ứng tuyết trên ô soạn (đổi màu hoặc tắt trong Settings)
+- Đổi sang agent khác trong menu model giữa chừng: session mới trên agent đó
+  mang theo hội thoại (prompt, câu trả lời, mỗi lệnh một dòng; giữ các lượt
+  mới nhất, khoảng 12k token), gửi kèm tin nhắn đầu; bấm × để bỏ
+- Hết quota (Claude Code "You've hit your limit · resets 3pm", Codex "try
+  again in 2 hours"): nút "Continue after reset" gửi "continue" một giây sau
+  giờ reset; nút + có "Send in 30 minutes / 1 hour / 3 hours / tomorrow at
+  9:00" để hẹn giờ gửi bản nháp. Đang có lượt chạy thì tin hẹn vào hàng đợi;
+  tin hẹn chỉ giữ khi app còn mở
+- Fork: nút nhánh dưới câu trả lời mở session mới mang hội thoại đến đó;
+  trên prompt cũ, "Edit in a new session" đưa prompt vào ô soạn của session
+  mới, session gốc giữ nguyên
+- ↑/↓ trong ô soạn trống gọi lại prompt đã gửi; Ctrl+1–9 mở session thứ N
+  của thư mục, Ctrl+Shift+[ / ] session trước/sau; chuột phải session →
+  "Copy as Markdown" chép cả hội thoại
+- Settings → Running agents: agent nào đang chạy, của session nào, bao nhiêu
+  tiến trình, CPU, RAM; Stop tắt agent mà giữ lịch sử, tin nhắn sau tự bật
+  lại. Tắt được agent chạy sẵn cho session kế tiếp ("Keep one agent ready")
+- Settings → Prompts: lưu prompt hay dùng, gõ `/tên` trong ô soạn để chèn;
+  giới hạn được theo thư mục hoặc agent. Nút + → "Save as a prompt…" lưu
+  bản nháp đang soạn
 
 ## Super Agent
 
@@ -90,6 +110,11 @@ làm việc gì, việc nào song song, việc nào "sau khi … xong", việc n
 - Mỗi task là một session riêng, nằm dưới lead trong sidebar. Dải task
   trên ô soạn cho biết ai đang làm gì; bấm vào bước trong timeline để xem
   task bên phải. Task xin quyền thì card hiện ngay trong session lead.
+- Giao việc xong lead kết thúc lượt, không ngồi chờ: task nào xong thì báo
+  cáo tự gửi về và lead làm tiếp. Trong lúc đó vẫn chat với lead được. Task
+  bạn tự tắt thì không đánh thức lead, chỉ được kể kèm ở tin nhắn sau của
+  bạn. Lead tự chạy quá 10 lượt liên tiếp mà bạn không nhắn gì thì app hỏi
+  trước khi cho chạy tiếp.
 - Task có thể sửa file chạy trong **git worktree riêng**, trên nhánh
   `relay/t<N>-…`, từ commit gần nhất (thay đổi chưa commit không có trong
   đó). Xong thì app commit phần còn lại, đếm file đổi (+/−) và gửi kèm
@@ -97,11 +122,12 @@ làm việc gì, việc nào song song, việc nào "sau khi … xong", việc n
 - Tối đa 3 task chạy cùng lúc; task có thể giao tiếp một cấp nữa. Task
   được lưu qua lần khởi động lại.
 - Settings → Behaviour: cho task trong worktree chạy không cần hỏi (mặc
-  định tắt), thời gian tối đa một task (mặc định 30 phút).
+  định tắt), thời gian tối đa một task (mặc định 30 phút, không tính lúc
+  chờ bạn duyệt).
 
 Bên dưới, app chạy một MCP server cục bộ (127.0.0.1, token riêng cho mỗi
 lead) với các tool `list_agents`, `delegate` (`after`, `isolate`), `wait`,
-`message`, `stop_task`, `merge_task`, `discard_task`. Agent hỗ trợ MCP qua
+`message`, `read_report`, `stop_task`, `merge_task`, `discard_task`. Agent hỗ trợ MCP qua
 HTTP kết nối thẳng; agent khác chạy `bm-relay --mcp-bridge <port>` làm cầu
 nối stdio.
 

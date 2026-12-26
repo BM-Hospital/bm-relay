@@ -75,9 +75,24 @@ async function prompt(id, { sessionId, prompt }) {
   s.running = true;
   s.steered = [];
   const said = prompt.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+  // What it was told, for tests: the first prompt's blocks, the last line.
+  log(`prompt:${said.includes('<previous-conversation') ? 'carried' : said.includes('<task-reports>') ? 'told' : 'plain'}:${said.split('\n').pop()}`);
   if (!s.title) {
     s.title = said.split('\n')[0].slice(0, 40) || 'Images';
     update(sessionId, { sessionUpdate: 'session_info_update', title: s.title });
+  }
+  if (/use up the limit/i.test(said)) {
+    // Out of usage, as Claude Code says it: a reply, then the turn's end.
+    await stream(sessionId, 'agent_message_chunk', "You've hit your limit · resets 3pm (Asia/Saigon)");
+    s.running = false;
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
+  if (process.env.MOCK_QUICK) {
+    // A short answer, a little later: for tests of what comes around turns.
+    await sleep(400);
+    await stream(sessionId, 'agent_message_chunk', 'Done.');
+    s.running = false;
+    return send({ id, result: { stopReason: 'end_turn' } });
   }
   await stream(sessionId, 'agent_thought_chunk', 'Let me look at the folder before changing anything.');
   update(sessionId, { sessionUpdate: 'plan', entries: [

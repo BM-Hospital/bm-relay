@@ -14,17 +14,26 @@ const agent = @import("agent.zig");
 const App = app_mod.App;
 const Session = state.Session;
 const draft = @import("draft.zig");
+const handoff = @import("handoff.zig");
+const limits = @import("limits.zig");
 
 /// Sends the composer's text and attachments: a new turn, or while one
 /// runs, steering (fx) or the queue. False when nothing could take it.
 pub fn submit(a: *App, text_in: []const u8) bool {
     const s = a.active orelse return false;
     const starting = s.starting();
-    if (!s.live() and !starting) return false;
+    const asleep = s.asleep();
+    if (!s.live() and !starting and !asleep) return false;
     const text = std.mem.trim(u8, text_in, " \r\n\t");
     // Sent by the reader: they go to the end, to see it.
     a.to_end = s.key;
     const running = s.thread.running();
+    if (asleep) {
+        // Its agent starts again; the prompt goes once the session is open.
+        if (text.len == 0 and a.attachments.items.len == 0) return false;
+        deliver(a, s, text, a.attachments.toOwnedSlice(a.gpa) catch return false);
+        return true;
+    }
     if (text.len == 0 and a.attachments.items.len == 0) return !running and !starting and sendNext(a, s);
     const images = a.attachments.toOwnedSlice(a.gpa) catch return false;
     // No session yet: the prompt waits for the one it asks the agent for
@@ -124,11 +133,51 @@ fn steeredNow(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
     a.to_end = s.key;
 }
 
+/// Sends `text` (with `images`, taken) in `s` as the user would, whatever
+/// its agent is doing: now when it is idle, after the turn when one runs,
+/// once it is up when it starts or was put down. Scheduled prompts go so.
+pub fn deliver(a: *App, s: *Session, text: []const u8, images: []state.Attachment) void {
+    deliverAs(a, s, text, images, false);
+}
+
+/// Sends lead `s` its tasks' reports (`orchestra.wake`), as `deliver` does.
+pub fn deliverReport(a: *App, s: *Session, text: []const u8) void {
+    deliverAs(a, s, text, &.{}, true);
+}
+
+fn deliverAs(a: *App, s: *Session, text: []const u8, images: []state.Attachment, report: bool) void {
+    if (s.live() and s.id != null and !s.thread.running()) {
+        _ = startTurnAs(a, s, text, images, report);
+        return;
+    }
+    const own = a.gpa.dupe(u8, text) catch {
+        for (images) |x| x.deinit(a.gpa);
+        a.gpa.free(images);
+        return;
+    };
+    s.queue.append(a.gpa, .{ .text = own, .images = images, .report = report }) catch {
+        a.gpa.free(own);
+        for (images) |x| x.deinit(a.gpa);
+        a.gpa.free(images);
+        return;
+    };
+    if (s.live() and s.id == null) {
+        agent.create(a, s);
+    } else if (s.conn == null) {
+        // Put down, or its agent gone: started again, the queue goes once
+        // the session is open.
+        const ws = a.workspaceOf(s) orelse return;
+        s.loaded = true;
+        agent.connect(a, s, ws, if (s.id != null) .load else .new);
+    }
+    a.redraw();
+}
+
 pub fn sendNext(a: *App, s: *Session) bool {
     if (s.queue.items.len == 0) return false;
     const q = s.queue.orderedRemove(0);
     defer a.gpa.free(q.text);
-    return startTurn(a, s, q.text, q.images);
+    return startTurnAs(a, s, q.text, q.images, q.report);
 }
 
 const Op = struct {
@@ -260,6 +309,12 @@ pub fn sendEdit(a: *App, s: *Session) void {
 }
 
 fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment) bool {
+    return startTurnAs(a, s, text, images, false);
+}
+
+/// `report`: the text is tasks' reports the app wakes a lead with, not the
+/// user's words.
+fn startTurnAs(a: *App, s: *Session, text: []const u8, images: []state.Attachment, report: bool) bool {
     defer {
         for (images) |i| i.deinit(a.gpa);
         a.gpa.free(images);
@@ -275,6 +330,14 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
     defer arena.deinit();
     const ar = arena.allocator();
     var blocks = std.json.Array.init(ar);
+    // Another agent's conversation, switched from: ahead of the first
+    // prompt, as the instructions are; the thread shows what was typed.
+    if (s.handoff) |h| if (s.thread.turns.items.len == 0) {
+        var o: std.json.ObjectMap = .empty;
+        o.put(ar, "type", .{ .string = "text" }) catch {};
+        o.put(ar, "text", .{ .string = ar.dupe(u8, h.text) catch h.text }) catch {};
+        blocks.append(.{ .object = o }) catch {};
+    };
     // An agent that takes no instructions with its session is told them
     // ahead of its first prompt; the thread shows only what was typed.
     if (s.thread.turns.items.len == 0 and !agent.takesInstructions(a, s)) {
@@ -285,6 +348,16 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
             o.put(ar, "text", .{ .string = std.fmt.allocPrint(ar, "<instructions>\n{s}\n</instructions>\n\n", .{told}) catch told }) catch {};
             blocks.append(.{ .object = o }) catch {};
         }
+    }
+    // The user's: the reports a lead was not woken for go along. Not ahead of a command, which must come first.
+    if (!report) {
+        s.woken = 0;
+        if (prompt.len > 0 and prompt[0] != '/') if (@import("orchestra.zig").takeReports(a, ar, s)) |r| {
+            var o: std.json.ObjectMap = .empty;
+            o.put(ar, "type", .{ .string = "text" }) catch {};
+            o.put(ar, "text", .{ .string = std.fmt.allocPrint(ar, handoff.reports_open ++ "\n{s}\n" ++ handoff.reports_close ++ "\n\n", .{r}) catch r }) catch {};
+            blocks.append(.{ .object = o }) catch {};
+        };
     }
     if (prompt.len > 0) {
         var o: std.json.ObjectMap = .empty;
@@ -315,6 +388,11 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
     }
 
     const turn = s.thread.begin(text, a.now());
+    if (s.handoff) |h| {
+        h.deinit(a.gpa);
+        s.handoff = null;
+    }
+    s.limit = null;
     for (images) |img| {
         if (img.isFile()) s.thread.keepFile(turn, img.name, img.path) else s.thread.keepImage(turn, img.mime, img.bytes);
     }
@@ -332,6 +410,21 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
     conn.request("session/prompt", .{ .sessionId = id, .prompt = json.Value{ .array = blocks } }, .{ .ctx = Op.make(a, s), .func = prompted });
     a.redraw();
     return true;
+}
+
+/// The last turn's closing words when they are an agent saying it ran out
+/// of usage ("You've hit your limit · resets 3pm"): short, naming the
+/// limit and when it lifts. Empty otherwise.
+fn lastWords(s: *Session) []const u8 {
+    const turn = s.thread.last() orelse return "";
+    const items = turn.items.items;
+    if (items.len == 0 or items[items.len - 1] != .text) return "";
+    const words = std.mem.trim(u8, items[items.len - 1].text.items, " \r\n\t");
+    if (words.len > 400 or !limits.isLimit(words)) return "";
+    const lifts = limits.indexOfIgnoreCase(words, "reset") != null or
+        limits.indexOfIgnoreCase(words, "try again") != null or
+        std.mem.indexOfScalar(u8, words, '|') != null;
+    return if (lifts) words else "";
 }
 
 fn firstLine(t: []const u8) []const u8 {
@@ -358,7 +451,17 @@ fn prompted(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             s.thread.finish(.{ .stop = reason }, a.now());
         },
     }
-    a.notify(a.label(s), if (reply == .err) "Stopped with an error" else "Done");
+    // Out of usage: the composer offers to go on once it resets.
+    const said = switch (reply) {
+        .err => |e| if (limits.isLimit(e)) e else "",
+        .ok => lastWords(s),
+        .gone => "",
+    };
+    if (said.len > 0) {
+        const now = a.now();
+        s.limit = limits.resetAt(said, now, @import("../host/clock.zig").offsetMinutes(now)) orelse 0;
+    }
+    a.notify(a.label(s), if (s.limit != null) "Usage limit reached" else if (reply == .err) "Stopped with an error" else "Done");
     if (finished and !(a.page == .session and a.active == s)) s.unseen = true;
     s.clearPermission();
     defer @import("orchestra.zig").turnEnded(a, s, switch (reply) {

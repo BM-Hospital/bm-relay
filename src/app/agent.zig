@@ -15,6 +15,7 @@ const turns = @import("turns.zig");
 const npx = @import("../host/npx.zig");
 const agent_terms = @import("agent_terms.zig");
 const orchestra = @import("orchestra.zig");
+const handoff = @import("handoff.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -428,6 +429,8 @@ fn opened(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             s.loaded = true;
             // Opened to read: at its newest turn.
             a.to_end = s.key;
+            // Sent while it was put down (a scheduled prompt): it goes now.
+            if (s.queue.items.len > 0 and !s.thread.running()) _ = turns.sendNext(a, s);
         },
         .new => {
             const id = json.str(v, "sessionId") orelse return fail(a, s, "The agent gave the session no id.");
@@ -658,6 +661,7 @@ fn permission(a: *App, s: *Session, conn: *rpc.Conn, id: json.Value, params: ?js
     const cwd = a.cwdOf(s);
     p.preview = tools.editPreview(ar, a.io, &p.tool, cwd);
     s.permission = p;
+    orchestra.asks(a, s);
     a.notify(a.label(s), tools.question(&p.tool));
     // Not scrolled to: a reader up the transcript sees the arrow to the
     // end turn amber, and the window's notice.
@@ -719,6 +723,29 @@ pub fn answerPermission(a: *App, s: *Session, kind: ?[]const u8) void {
 
 // ---------------------------------------------------------------------------
 // Putting agents down and picking them up.
+
+/// Stops the agent of `s` and what it started, at the user's word: a turn
+/// it runs ends there. The turns stay, and the next prompt, or opening the
+/// session again, starts the agent and goes on (`turns.submit`, `load`).
+pub fn putDown(a: *App, s: *Session) void {
+    const conn = s.conn orelse return;
+    const cut = s.thread.running();
+    agent_terms.gone(a, s);
+    s.conn = null;
+    conn.stop();
+    s.opening = false;
+    s.stopping = null;
+    s.send_after_stop = false;
+    s.clearPermission();
+    s.dropReplay();
+    if (cut) {
+        s.thread.finish(.{ .stop = "cancelled" }, a.now());
+        orchestra.turnEnded(a, s, .stopped);
+    }
+    s.loaded = false;
+    s.rested = s.id != null and s.thread.turns.items.len > 0;
+    a.redraw();
+}
 
 /// Stops the agents of sessions nobody is looking at, that do nothing and
 /// can be loaded again: their turns replay when they are opened.
@@ -822,8 +849,23 @@ pub fn pickModel(a: *App, agent_id: []const u8, model: []const u8) void {
         s.setOptions(.empty(a.gpa));
         connect(a, s, ws, .new);
     } else {
+        // Another agent: a session of its own, which its first prompt
+        // tells the conversation so far (`handoff`). This one stays.
+        const carried = handoff.build(a.gpa, &s.thread, a.agentName(s.agent)) catch null;
+        const title = a.gpa.dupe(u8, a.label(s)) catch null;
+        const from = a.gpa.dupe(u8, a.agentName(s.agent)) catch null;
         @import("sessions.zig").newSessionIn(a, ws);
-        a.toast(a.print("New session on {s}", .{a.agentName(agent_id)}));
+        if (carried != null and title != null and from != null and a.active != null and a.active.? != s) {
+            const n = a.active.?;
+            if (n.handoff) |h| h.deinit(a.gpa);
+            n.handoff = .{ .text = carried.?, .title = title.?, .agent = from.? };
+            a.toast(a.print("New session on {s}, with this conversation", .{a.agentName(agent_id)}));
+        } else {
+            if (carried) |x| a.gpa.free(x);
+            if (title) |x| a.gpa.free(x);
+            if (from) |x| a.gpa.free(x);
+            a.toast(a.print("New session on {s}", .{a.agentName(agent_id)}));
+        }
     }
     a.redraw();
 }
@@ -893,7 +935,7 @@ fn same(sp: *const Spare, agent_id: []const u8, folder: []const u8, command: []c
 /// Starts the agent `agent_id` in `ws`'s folder, ahead of the session that
 /// will take it, unless one is there already.
 pub fn park(a: *App, agent_id: []const u8, ws: *Workspace) void {
-    if (!a.spares) return;
+    if (!a.spares or !a.store.data.keep_spare) return;
     const prof = a.store.agent(agent_id) orelse return;
     if (prof.command.len == 0) return;
     if (a.spare) |sp| {
@@ -949,6 +991,11 @@ fn take(a: *App, s: *Session, ws: *Workspace, command: []const []const u8) ?*rpc
     a.spare = null;
     sp.free(a.gpa);
     return conn;
+}
+
+/// Stops the spare, if there is one.
+pub fn dropSpare(a: *App) void {
+    drop(a, true);
 }
 
 /// Lets the spare go: its process stopped too where `stop`.

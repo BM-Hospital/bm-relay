@@ -56,6 +56,22 @@ pub fn attach(a: *App, c: *ui.Context) void {
         if (m.item("Paste files or image", .{ .shortcut = ui.keys.label("⌘V") })) {
             if (!draft.pasteFiles(a) and !draft.pasteImage(a)) a.toast("The clipboard has no files or image");
         }
+        // The draft, sent later: in the session, as typed then.
+        const drafted = a.composer.len() > 0 or a.attachments.items.len > 0;
+        if (m.item("Save as a prompt…", .{ .icon = "bookmark", .disabled = a.composer.len() == 0 })) {
+            const typed = draft.text(a);
+            defer a.gpa.free(typed);
+            @import("settings/prompts.zig").startWith(a, typed);
+        }
+        if (a.active != null) {
+            const schedule = @import("../app/schedule.zig");
+            m.separator();
+            const now = a.now();
+            if (m.item("Send in 30 minutes", .{ .icon = "clock", .disabled = !drafted })) schedule.draftAt(a, schedule.presetAt(now, .half_hour));
+            if (m.item("Send in 1 hour", .{ .disabled = !drafted })) schedule.draftAt(a, schedule.presetAt(now, .hour));
+            if (m.item("Send in 3 hours", .{ .disabled = !drafted })) schedule.draftAt(a, schedule.presetAt(now, .three_hours));
+            if (m.item("Send tomorrow at 9:00", .{ .disabled = !drafted })) schedule.draftAt(a, schedule.presetAt(now, .tomorrow_morning));
+        }
     }
 }
 

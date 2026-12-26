@@ -22,6 +22,7 @@ const agents = @import("agents.zig");
 const prompts = @import("prompts.zig");
 const composer = @import("composer.zig");
 const viewer = @import("viewer.zig");
+const orchestra = @import("../app/orchestra.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -190,15 +191,59 @@ fn tail(a: *App, c: *ui.Context, s: *Session, dimmed: bool) void {
     agents.pill(a, c, s);
     if (s.permission) |p| prompts.permission(a, c, s, p);
     taskAsks(a, c, s);
+    pausedRow(a, c, s);
     if (s.question(c.alloc())) |q| prompts.question(a, c, s, q.turn, q.q);
     if (s.err) |e| errorCard(a, c, s, e);
     if (s.snap) |sn| if (sn.after != null and !s.thread.running()) restoreRow(a, c);
 }
 
+/// The tasks' reports that woke a lead, in place of a prompt: a line a
+/// task, and all it was told on a click.
+fn reports(a: *App, c: *ui.Context, s: *Session, index: usize, text: []const u8) void {
+    const col = ui.div(c).column().wFull().gap(6);
+    defer col.end();
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |l| {
+        // "## t3: its title (its agent)".
+        if (!std.mem.startsWith(u8, l, "## t") or l.len < 5 or !std.ascii.isDigit(l[4])) continue;
+        c.keyed(lines.index orelse text.len);
+        const row = ui.div(c).row().wFull().gap(8).itemsCenter();
+        defer row.end();
+        comp.icon(c, "users", .{ .size = 12, .color = t.pink_900 });
+        ui.text(c, "Report", .{ .size = 13, .weight = .medium });
+        const n = ui.div(c).grow().w(0).clip();
+        defer n.end();
+        ui.text(c, l[3..], .{ .size = 13, .color = t.gray_700 });
+    }
+    const open = turns.stepOpen(s, index, prompt_open);
+    if (open) {
+        const box = ui.div(c).column().wFull().px(14).py(10).rounded(10).bg(t.alpha_100);
+        c.node(box.index).style.selectable = true;
+        defer box.end();
+        ui.text(c, text, .{ .size = 13, .wrap = true, .leading = 1.45 });
+    }
+    if (comp.textButton(c, if (open) "Hide what it was told" else "Show what it was told")) {
+        turns.toggleStep(a, s, index, prompt_open);
+        a.redraw();
+    }
+}
+
+/// A lead woken many times over with no word from the user asks first.
+fn pausedRow(a: *App, c: *ui.Context, s: *Session) void {
+    if (!orchestra.paused(a, s)) return;
+    const box = ui.div(c).row().wFull().gap(10).px(14).py(10).itemsCenter().rounded(10).border(t.alpha_300);
+    defer box.end();
+    {
+        const words = ui.div(c).column().grow();
+        defer words.end();
+        ui.text(c, c.print("Went on by itself {d} times in a row. More reports are in: go on?", .{orchestra.wakes_max}), .{ .size = 13, .wrap = true });
+    }
+    if (comp.outlineButton(c, "Go on", null)) orchestra.goOn(a, s);
+}
+
 /// The approvals the tasks `s` handed out wait on, answered here: the
 /// user stays in the lead's session.
 fn taskAsks(a: *App, c: *ui.Context, s: *Session) void {
-    const orchestra = @import("../app/orchestra.zig");
     for (orchestra.tasksOf(a, c.alloc(), s)) |task| {
         if (task.status != .running) continue;
         const child = a.byKey(task.child) orelse continue;
@@ -268,15 +313,17 @@ fn drawTurn(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, fil
     const col = ui.div(c).column().wFull().gap(20);
     defer col.end();
     if (turn.prompt.items.len > 0 or turn.images.items.len > 0 or turn.files.items.len > 0) {
-        const editing = if (a.prompt_edit) |e| e.session == s.key and e.turn == index else false;
-        if (editing) editBox(a, c, s) else {
-            const p = ui.div(c).column().wFull().itemsEnd().gap(4);
-            defer p.end();
-            const hot = p.hovered();
-            if (turn.prompt.items.len > 0) longPrompt(a, c, s, index, turn.prompt.items);
-            if (turn.images.items.len > 0) thumbnails(a, c, turn);
-            if (turn.files.items.len > 0) fileChips(c, turn);
-            promptActions(a, c, s, index, turn, hot and a.active == s);
+        if (std.mem.startsWith(u8, turn.prompt.items, orchestra.report_mark)) reports(a, c, s, index, turn.prompt.items) else {
+            const editing = if (a.prompt_edit) |e| e.session == s.key and e.turn == index else false;
+            if (editing) editBox(a, c, s) else {
+                const p = ui.div(c).column().wFull().itemsEnd().gap(4);
+                defer p.end();
+                const hot = p.hovered();
+                if (turn.prompt.items.len > 0) longPrompt(a, c, s, index, turn.prompt.items);
+                if (turn.images.items.len > 0) thumbnails(a, c, turn);
+                if (turn.files.items.len > 0) fileChips(c, turn);
+                promptActions(a, c, s, index, turn, hot and a.active == s);
+            }
         }
     }
     const work = turn.work();
@@ -352,6 +399,8 @@ fn promptActions(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn
     const can = !s.thread.running() and s.live();
     if (can and comp.iconButton(c, "arrow.clockwise", 14, "Send again")) _ = turns.resend(a, s, index, null);
     if (can and comp.iconButton(c, "pencil", 14, "Edit and send again")) turns.startEdit(a, s, index);
+    // The turns before it go along; this one waits in the composer, to change.
+    if (comp.iconButton(c, "branch", 14, "Edit in a new session")) return sessions.fork(a, s, index, turn.prompt.items);
     if (comp.iconButton(c, "copy", 14, "Copy")) {
         myzig.clipboard.writeText(turn.prompt.items);
         a.copiedToast("Copied the prompt");
@@ -550,6 +599,8 @@ fn footer(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, answe
         a.copiedToast("Copied the answer");
     }
     pinButton(a, c, s, index);
+    // The conversation up to this answer, in a session of its own.
+    if (!turn.running() and comp.iconButton(c, "branch", 14, "Fork from here")) return sessions.fork(a, s, index + 1, null);
     if (!turn.timed) return;
     var buf: [128]u8 = undefined;
     var dbuf: [32]u8 = undefined;

@@ -73,6 +73,8 @@ pub const Task = struct {
     landed: []const u8 = "",
     /// How its check went: "passed in 4s", "failed (exit 1) in 9s".
     check: []const u8 = "",
+    /// Its lead knows how it ended.
+    told: bool = true,
 };
 
 /// What a folder's tasks run in their worktrees: `setup` once it is made
@@ -93,6 +95,17 @@ pub const Mcp = struct {
     env: []const KV = &.{},
     headers: []const KV = &.{},
     off: bool = false,
+};
+
+/// A prompt kept to be used again: `/slug` in the composer puts its text
+/// in the draft.
+pub const Prompt = struct {
+    slug: []const u8,
+    text: []const u8,
+    /// Offered only in this folder, and only with this agent; anywhere,
+    /// with any, when empty.
+    folder: []const u8 = "",
+    agent: []const u8 = "",
 };
 
 /// A bot: one of the agents with a name, a manner of its own (what it is
@@ -178,6 +191,9 @@ pub const Data = struct {
     /// ids: "git-bash", "pwsh", "cmd", "zsh"…); empty for the first found
     /// (Git Bash on Windows) or the user's $SHELL.
     shell: []const u8 = "",
+    /// An agent is started ahead of the next session (`agent.park`).
+    keep_spare: bool = true,
+    prompts: []const Prompt = &.{},
     /// Snow over the composer.
     snow: bool = true,
     /// The snow's colours, and the working ring's (`fx.Hue`).

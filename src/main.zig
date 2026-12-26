@@ -204,6 +204,15 @@ test {
     _ = @import("views/terminal_test.zig");
     _ = @import("app/agent_terms_test.zig");
     _ = @import("app/shells.zig");
+    _ = @import("app/limits.zig");
+    _ = @import("app/handoff.zig");
+    _ = @import("app/prompts.zig");
+    _ = @import("app/running.zig");
+    _ = @import("app/running_test.zig");
+    _ = @import("host/procs.zig");
+    _ = @import("app/schedule.zig");
+    _ = @import("app/continue_test.zig");
+    _ = @import("host/clock.zig");
     _ = @import("views/editor_perf_test.zig");
     _ = @import("views/source_perf_test.zig");
     _ = @import("views/timeline.zig");
@@ -211,6 +220,7 @@ test {
     _ = @import("views/timeline_test.zig");
     _ = @import("views/composer_test.zig");
     _ = @import("views/thread_test.zig");
+    _ = @import("app/reports_test.zig");
     _ = @import("views/agents_test.zig");
     _ = @import("model/results.zig");
     _ = @import("app/pins.zig");

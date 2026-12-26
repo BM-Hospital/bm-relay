@@ -19,6 +19,8 @@ const viewer = @import("viewer.zig");
 const comp = @import("../design/components.zig");
 const fx = @import("../design/fx.zig");
 const menus = @import("composer_menus.zig");
+const schedule = @import("../app/schedule.zig");
+const handoff = @import("../app/handoff.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -53,10 +55,15 @@ pub fn draw(a: *App, c: *ui.Context) void {
 /// the queue.
 fn dock(a: *App, c: *ui.Context, s: *Session) void {
     const handed = handedOut(a, c.alloc(), s);
-    if (s.thread.recovery == null and s.steering.items.len == 0 and s.queue.items.len == 0 and handed.len == 0) return;
+    const limited = s.limit != null and !s.thread.running();
+    if (s.thread.recovery == null and s.steering.items.len == 0 and s.queue.items.len == 0 and handed.len == 0 and
+        s.scheduled.items.len == 0 and !limited and s.handoff == null) return;
     const d = ui.div(c).column().wFull().px(6);
     defer d.end();
     for (handed) |task| taskRow(a, c, task);
+    if (s.handoff != null) if (handoffRow(a, c, s)) return;
+    if (limited) if (limitRow(a, c, s)) return;
+    if (scheduledRows(a, c, s)) return;
     if (s.thread.recovery) |r| {
         const row = dockRow(c);
         defer row.end();
@@ -219,6 +226,93 @@ fn firstOf(text: []const u8) []const u8 {
     return line[0..@min(line.len, 120)];
 }
 
+/// The conversation the first prompt takes to this session's agent, from
+/// the session switched from; × leaves it behind. True when it was.
+fn handoffRow(a: *App, c: *ui.Context, s: *Session) bool {
+    const h = s.handoff orelse return false;
+    c.keyed(@as(u32, 0x4a0d));
+    const row = dockRow(c);
+    defer row.end();
+    label(c, "Context");
+    const n = handoff.tokens(h.text);
+    const size = if (n < 1000) c.print("~{d} tokens", .{n}) else c.print("~{d}k tokens", .{(n + 500) / 1000});
+    clippedText(c, c.print("“{s}” with {s} · {s}, sent with your first message", .{ h.title, h.agent, size }));
+    if (smallButton(c, "x", "", "Start without it")) {
+        h.deinit(a.gpa);
+        s.handoff = null;
+        a.redraw();
+        return true;
+    }
+    return false;
+}
+
+/// The agent's usage ran out: when it resets, and "continue" sent then,
+/// at a press. Nothing is scheduled until it is pressed.
+fn limitRow(a: *App, c: *ui.Context, s: *Session) bool {
+    const reset = s.limit orelse return false;
+    if (schedule.limitOne(s) != null) return false; // shown with the scheduled
+    c.keyed(@as(u32, 0x11a1));
+    const row = dockRow(c);
+    defer row.end();
+    comp.icon(c, "clock", .{ .size = 13, .color = t.amber_900 });
+    const known = reset > a.now();
+    clippedText(c, if (known) c.print("Usage limit reached · resets {s}", .{schedule.when(a, reset)}) else "Usage limit reached");
+    if (known) {
+        if (smallButton(c, "arrow-up", "Continue after reset", "Sends “continue” a second after the limit resets")) schedule.continueAfterLimit(a, s, reset);
+    } else if (smallButton(c, "arrow-up", "Continue in 1 hour", "It did not say when its limit resets")) {
+        schedule.continueAfterLimit(a, s, a.now() + 60 * 60_000 - schedule.after_reset_ms);
+    }
+    if (smallButton(c, "x", "", "Dismiss")) {
+        s.limit = null;
+        a.redraw();
+        return true;
+    }
+    return false;
+}
+
+/// Prompts waiting for their time: Send now, ×. True when one was taken.
+fn scheduledRows(a: *App, c: *ui.Context, s: *Session) bool {
+    var cancel: ?usize = null;
+    var now: ?usize = null;
+    for (s.scheduled.items, 0..) |q, i| {
+        c.keyed(@as(u64, 0x5c4ed000) + i);
+        const row = dockRow(c);
+        const hot = row.hovered();
+        _ = row.hover(t.alpha_100);
+        comp.icon(c, "clock", .{ .size = 13, .color = t.gray_900 });
+        ui.text(c, schedule.when(a, q.at), .{ .size = 12, .color = t.gray_700 });
+        const line = q.text[0 .. std.mem.indexOfScalar(u8, q.text, '\n') orelse q.text.len];
+        clippedText(c, if (q.after_limit) "“continue”, after the limit resets" else if (line.len > 0) line else "Images");
+        if (hot and smallButton(c, "arrow-up", "Send now", "")) now = i;
+        if (smallButton(c, "x", "", "Cancel")) cancel = i;
+        row.end();
+    }
+    if (cancel) |i| {
+        schedule.cancel(a, s, i);
+        return true;
+    }
+    if (now) |i| {
+        schedule.sendNow(a, s, i);
+        return true;
+    }
+    return false;
+}
+
+/// A small button of a dock row: an icon, and words when given.
+fn smallButton(c: *ui.Context, icon: []const u8, words: []const u8, tip: []const u8) bool {
+    const b = if (words.len > 0)
+        ui.div(c).row().h(22).px(8).gap(4).itemsCenter().rounded(6).border(t.line).hover(t.alpha_200).control()
+    else
+        ui.div(c).w(20).h(20).center().rounded(5).control().hover(t.alpha_200);
+    comp.icon(c, icon, .{ .size = 12, .color = t.gray_1000 });
+    if (words.len > 0) ui.text(c, words, .{ .size = 12, .color = t.gray_1000 });
+    b.end();
+    if (tip.len > 0) ui.tooltip(c, b.interaction(), tip);
+    // Its tooltip as its name for a screen reader (and the tests).
+    if (tip.len > 0 or words.len > 0) c.describe(b.interaction().id, .{ .role = .button, .label = if (words.len > 0) words else tip });
+    return comp.press(b);
+}
+
 fn dockRow(c: *ui.Context) ui.Div {
     return ui.div(c).row().wFull().h(30).px(10).gap(10).itemsCenter().rounded(8);
 }
@@ -289,6 +383,7 @@ fn originLook(it: draft.Item) Look {
         .project => .{ .icon = if (it.command) "terminal" else "folder", .color = t.green_900 },
         .global => .{ .icon = if (it.command) "terminal" else "globe", .color = t.purple_900 },
         .agent => .{ .icon = "bolt", .color = t.amber_700 },
+        .saved => .{ .icon = "bookmark", .color = t.blue_900 },
     };
 }
 
@@ -347,6 +442,7 @@ fn keys(a: *App, c: *ui.Context, focused: bool) void {
         if (takeKey(c, .escape)) a.picker = null;
         return;
     }
+    if (recall(a, c)) return;
     // While a turn runs: into it now, not after it (an empty draft sends
     // the queue's first).
     if (takeCtrlEnter(c)) {
@@ -394,6 +490,53 @@ fn keys(a: *App, c: *ui.Context, focused: bool) void {
 /// Windows, Up, Down, Tab and Escape come first as a key combination
 /// (`input.shortcut`), which the draft takes as its own (moving the caret,
 /// letting go) unless it is taken here: they never come as a key then.
+/// ↑ in an empty composer shows the prompt sent last, again for the one
+/// before; ↓ goes back the other way, to an empty draft. Only while the
+/// draft is empty or is the prompt it shows: typed text keeps its arrows.
+fn recall(a: *App, c: *ui.Context) bool {
+    const s = a.active orelse return false;
+    const key = c.input.key orelse return false;
+    if (key != .up and key != .down) return false;
+    const turns_all = s.thread.turns.items;
+    const typed = draft.text(a);
+    defer a.gpa.free(typed);
+    const back: usize = if (a.recall) |r| (if (r.session == s.key and r.back >= 1 and r.back <= turns_all.len and
+        std.mem.eql(u8, typed, recalled(turns_all[turns_all.len - r.back]))) r.back else 0) else 0;
+    if (back == 0 and (std.mem.trim(u8, typed, " \r\n\t").len > 0 or a.attachments.items.len > 0)) return false;
+    if (key == .up) {
+        // Past the turns its tasks' reports made: nobody typed those.
+        var to = back + 1;
+        while (to <= turns_all.len and reported(turns_all[turns_all.len - to])) to += 1;
+        if (to > turns_all.len) return false;
+        if (!takeKey(c, .up)) return false;
+        a.recall = .{ .session = s.key, .back = to };
+        draft.setText(a, recalled(turns_all[turns_all.len - to]));
+        return true;
+    }
+    if (back == 0) return false;
+    if (!takeKey(c, .down)) return false;
+    var to = back - 1;
+    while (to > 0 and reported(turns_all[turns_all.len - to])) to -= 1;
+    if (to == 0) {
+        a.recall = null;
+        draft.setText(a, "");
+    } else {
+        a.recall = .{ .session = s.key, .back = to };
+        draft.setText(a, recalled(turns_all[turns_all.len - to]));
+    }
+    return true;
+}
+
+/// The turn was the app's, telling a lead of its tasks.
+fn reported(turn: *const @import("../model/transcript.zig").Turn) bool {
+    return std.mem.startsWith(u8, turn.prompt.items, orchestra.report_mark);
+}
+
+/// A sent prompt as ↑ shows it: what was typed, without what the app sent ahead of it.
+fn recalled(turn: *const @import("../model/transcript.zig").Turn) []const u8 {
+    return std.mem.trim(u8, handoff.strip(turn.prompt.items), " \r\n\t");
+}
+
 pub fn takeKey(c: *ui.Context, k: @typeInfo(@TypeOf(@as(ui.Context, undefined).input.key)).optional.child) bool {
     const in = &c.input;
     if (in.key == k and !in.shift and !in.ctrl and !in.cmd) {
@@ -591,7 +734,7 @@ fn sendButton(a: *App, c: *ui.Context) void {
     const drafted = a.composer.len() > 0 or a.attachments.items.len > 0;
     const stop = running and !drafted;
     // Starting, a new session takes its prompt: it waits for the agent.
-    const ready = if (s) |x| x.live() or x.starting() else false;
+    const ready = if (s) |x| x.live() or x.starting() or x.asleep() else false;
     // A draft typed while it runs goes in the queue; stopping stays a press away.
     if (running and drafted) stopButton(a, c);
     const b = ui.div(c).w(32).h(32).center().rounded(16).bg(if (ready or stop) t.accent else t.gray_500).control();

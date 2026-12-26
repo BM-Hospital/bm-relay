@@ -20,6 +20,8 @@ pub const Origin = enum {
     global,
     /// The agent's own: built in, or a plugin's.
     agent,
+    /// A prompt saved in Settings → Prompts.
+    saved,
 };
 
 /// A skill or command file's origin: in folder `workspace`, else global.

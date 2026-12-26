@@ -92,6 +92,9 @@ pub const App = struct {
     rename: ui.TextBuffer = .{},
     /// A prompt being edited in place: its session and turn, and the text.
     prompt_edit: ?state.PromptEdit = null,
+    /// ↑ in an empty composer: which sent prompt it shows, counted back
+    /// from the last (1), and in which session.
+    recall: ?struct { session: u64, back: usize } = null,
     /// The folder's local branches, while a branch menu is open.
     branch_list: ?[][]const u8 = null,
     /// The remotes' branches none of those has ("origin/fix"), as it.
@@ -114,6 +117,7 @@ pub const App = struct {
     /// The terminals, and the panel under the others that shows them.
     terms: @import("terms.zig").State = .{},
     settings: settings.State = .{},
+    running: @import("running.zig").State = .{},
     bots: @import("../views/bots.zig").State = .{},
     /// The MCP server lead sessions hand work out through, once one needs it.
     relay: ?*@import("../host/relay.zig").Server = null,
@@ -296,6 +300,7 @@ pub const App = struct {
         if (a.editor) |*e| e.deinit(a.gpa);
         a.terms.deinit(a.gpa);
         a.settings.deinit(a.gpa);
+        a.running.deinit(a.gpa);
         a.bots.deinit(a.gpa);
         a.palette.deinit(a.gpa);
         if (a.first_prompt) |p| a.gpa.free(p);
