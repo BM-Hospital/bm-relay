@@ -35,6 +35,16 @@ fn general(a: *App, c: *ui.Context) void {
     {
         const r = rows.row(c);
         defer r.end();
+        rows.rowText(c, "Keep the computer awake while agents work", "Also while a prompt waits to be sent later. The screen may turn off; closing the lid still sleeps");
+        if (comp.switchOn(c, a.store.data.stay_awake)) {
+            a.store.data.stay_awake = !a.store.data.stay_awake;
+            a.store.save();
+        }
+    }
+    rows.sep(c, 16);
+    {
+        const r = rows.row(c);
+        defer r.end();
         rows.rowText(c, "Let agents read without asking", "Reading files, searching and thinking go ahead; edits, commands and the web still ask");
         if (comp.switchOn(c, a.store.data.read_freely)) {
             a.store.data.read_freely = !a.store.data.read_freely;

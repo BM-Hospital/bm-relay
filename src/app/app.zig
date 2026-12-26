@@ -61,9 +61,15 @@ pub const App = struct {
     /// Keys of the sessions opened last, newest first.
     recent: std.ArrayList(u64) = .empty,
     next_key: u64 = 1,
+    /// The files the restore dialog asks about.
+    restoring: ?@import("rewind.zig").Asked = null,
+    /// Keeps the computer from sleeping while agents work (`awake`).
+    awake: @import("awake.zig").State = .{},
 
     composer: ui.TextArea,
     attachments: std.ArrayList(state.Attachment) = .empty,
+    /// The other sessions' drafts, and their file.
+    drafts: @import("drafts.zig").State = .{},
     /// Drags over the window: files from Explorer or Finder onto the
     /// composer (`myzig.systemDrop`).
     dnd: ui.DragDrop = .{},
@@ -278,7 +284,10 @@ pub const App = struct {
     }
 
     pub fn deinit(a: *App) void {
+        @import("drafts.zig").deinit(a);
         @import("orchestra.zig").deinit(a);
+        @import("awake.zig").release(a);
+        @import("rewind.zig").clearAsked(a);
         if (a.prompt_edit) |*e| e.text.deinit();
         if (a.branch_list) |l| @import("../host/git.zig").freeList(a.gpa, l);
         if (a.branch_remote) |l| @import("../host/git.zig").freeList(a.gpa, l);

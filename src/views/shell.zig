@@ -236,6 +236,39 @@ pub fn step(a: *App, by: isize) void {
     sessions.select(a, list[next]);
 }
 
+/// How soon a session wants the user: it waits on an answer, it failed, it
+/// finished unseen. Null when it does not.
+fn wants(s: *const Session) ?u8 {
+    if (statusOf(s) == .waiting) return 0;
+    if (!s.unseen) return null;
+    return if (statusOf(s) == .stopped) 1 else 2;
+}
+
+/// Ctrl+J: opens the next session of any folder that wants the user, those
+/// that wait on an answer first, then the failed, then the done; of each
+/// the one that has waited longest. From one of them, the one after it.
+pub fn nextUp(a: *App) void {
+    const open = if (a.page == .session) a.active else null;
+    var first: ?*Session = null;
+    var after: ?*Session = null;
+    for (a.workspaces.items) |w| for (w.sessions.items) |s| {
+        if (s == open or wants(s) == null) continue;
+        if (first == null or sooner(s, first.?)) first = s;
+        const from = open orelse continue;
+        if (wants(from) == null or sooner(s, from)) continue;
+        if (after == null or sooner(s, after.?)) after = s;
+    };
+    const s = after orelse first orelse return a.toast("Nothing needs you");
+    sessions.select(a, s);
+}
+
+fn sooner(x: *const Session, y: *const Session) bool {
+    const wx = wants(x).?;
+    const wy = wants(y).?;
+    if (wx != wy) return wx < wy;
+    return if (x.updated != y.updated) x.updated < y.updated else x.key < y.key;
+}
+
 fn listedCount(a: *const App, w: *const Workspace) usize {
     var n: usize = 0;
     for (w.sessions.items) |s| {

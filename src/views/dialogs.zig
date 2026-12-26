@@ -134,6 +134,38 @@ pub fn draw(a: *App, c: *ui.Context) void {
             title(c, c.print("Delete {s}?", .{@import("../app/files.zig").base(e.chosen())}));
             note(c, if (e.chosenIsDir()) "The folder and everything in it are deleted from disk. This can't be undone." else "The file is deleted from disk. This can't be undone.");
         },
+        .restore_files => {
+            const r = &(a.restoring orelse return);
+            const p = &r.plan;
+            const head = body(c);
+            defer head.end();
+            title(c, c.print("Restore {d} file{s}?", .{ p.items.len, if (p.items.len == 1) "" else "s" }));
+            const s = a.byKey(r.key);
+            const prompt = if (s) |x| (if (r.index < x.thread.turns.items.len) x.thread.turns.items[r.index].prompt.items else "") else "";
+            const line = std.mem.sliceTo(prompt, '\n');
+            note(c, if (line.len > 0) c.print("They go back to how they were before “{s}”. The conversation stays, and you can undo this.", .{clip(line, 60)}) else "They go back to how they were before that turn. The conversation stays, and you can undo this.");
+            const lost = p.edited();
+            if (lost > 0) ui.text(c, c.print("{d} {s} edited after the agent's last change. Those edits go too.", .{ lost, if (lost == 1) "was" else "were" }), .{ .size = 13, .color = t.amber_900, .wrap = true });
+            const box = ui.div(c).column().wFull().px(12).py(4).rounded(8).bg(t.background_200).border(t.alpha_200);
+            defer box.end();
+            const shown = if (p.items.len > 9) 8 else p.items.len;
+            for (p.items[0..shown], 0..) |i, n| {
+                c.keyed(n);
+                const f = ui.div(c).row().wFull().h(26).gap(10).itemsCenter();
+                defer f.end();
+                // What becomes of it: the file a turn made goes, one it deleted comes back.
+                const what: []const u8, const color = switch (i.code) {
+                    'A' => .{ "delete", t.red_900 },
+                    'D' => .{ "bring back", t.green_900 },
+                    else => .{ "restore", t.gray_900 },
+                };
+                k.fitted(c, i.path, .{ .size = 12, .mono = true }, .middle);
+                if (i.edited) ui.text(c, "edited", .{ .size = 12, .color = t.amber_900 });
+                ui.text(c, what, .{ .size = 12, .color = color });
+            }
+            if (p.items.len > shown) ui.text(c, c.print("and {d} more", .{p.items.len - shown}), .{ .size = 12, .color = t.gray_700 });
+            if (p.left > 0) ui.text(c, c.print("{d} more can't be put back (too large, or ignored by git) and stay as they are.", .{p.left}), .{ .size = 12, .color = t.gray_700, .wrap = true });
+        },
         .discard_edits => |i| {
             const head = body(c);
             defer head.end();
@@ -171,6 +203,7 @@ pub fn draw(a: *App, c: *ui.Context) void {
             .full_access => k.primaryButton(c, "Switch", "⏎"),
             .remove_folder => k.dangerButton(c, "Remove folder"),
             .discard_edits => k.dangerButton(c, "Don't save"),
+            .restore_files => k.primaryButton(c, "Restore", "⏎"),
             .delete, .delete_saved, .delete_history, .purge_storage, .delete_branch, .delete_file => k.dangerButton(c, "Delete"),
         };
         if (ok) confirm = true;
@@ -197,6 +230,7 @@ fn run(a: *App, which: state.Dialog) void {
         .delete_branch => @import("branches.zig").deleteDoomed(a),
         .delete_file => @import("editor.zig").deleteChosen(a),
         .discard_edits => |i| @import("editor.zig").closeTab(a, i),
+        .restore_files => @import("../app/rewind.zig").confirmed(a),
     }
     a.redraw();
 }
@@ -207,6 +241,14 @@ fn deleteNote(a: *App, c: *ui.Context, name: []const u8, agent_id: []const u8, c
     if (@import("../app/purge.zig").removesHistory(a, agent_id, can_delete))
         return c.print("“{s}” is deleted from this app and from {s}'s own history on disk: its CLI won't list it again, and the space it took is freed. The files it changed are not touched.", .{ name, a.agentName(agent_id) });
     return c.print("“{s}” leaves this app for good. The files it changed are not touched; {s} may keep its own copy (delete it from Home's History to ask it to).", .{ name, a.agentName(agent_id) });
+}
+
+/// The first `n` bytes or so of `s`, whole characters.
+fn clip(s: []const u8, n: usize) []const u8 {
+    if (s.len <= n) return s;
+    var end = n;
+    while (end > 0 and (s[end] & 0xc0) == 0x80) end -= 1;
+    return s[0..end];
 }
 
 fn body(c: *ui.Context) ui.Div {

@@ -27,7 +27,10 @@ pub fn view(a: *App, c: *ui.Context) void {
     if (a.anyRunning()) c.frameIn(1);
     // The settings file, written a moment after it changed, off this thread.
     if (a.store.tick()) |due| c.frameIn(due);
+    if (@import("../app/drafts.zig").tick(a)) |due| c.frameIn(due);
     turns.tick(a);
+    @import("../app/rewind.zig").due(a);
+    @import("../app/awake.zig").update(a);
     @import("../app/schedule.zig").due(a);
     @import("../app/orchestra.zig").tick(a);
 
@@ -208,6 +211,7 @@ fn shortcuts(a: *App, c: *ui.Context) void {
     if (c.shortcut(.{ .key = '=', .cmd = true }) or c.shortcut(.{ .key = '+', .cmd = true })) appearance.stepTextSize(a, 1);
     if (c.shortcut(.{ .key = '-', .cmd = true })) appearance.stepTextSize(a, -1);
     if (c.shortcut(.{ .key = '0', .cmd = true })) appearance.setTextSize(a, 1);
+    if (c.shortcut(.{ .key = 'j', .cmd = true })) shell.nextUp(a);
     // Ctrl+1–9: the open folder's sessions as the sidebar lists them.
     inline for ("123456789", 0..) |key, i| {
         if (c.shortcut(.{ .key = key, .cmd = true })) shell.openNth(a, i);

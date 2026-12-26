@@ -150,6 +150,8 @@ pub const Data = struct {
     /// Calls that only read (files, searches, thinking) go ahead without
     /// asking.
     read_freely: bool = true,
+    /// The computer does not sleep while an agent works (`app/awake`).
+    stay_awake: bool = true,
     /// A task in a worktree of its own runs without asking.
     task_auto_allow: bool = false,
     /// How long a task may work before it is stopped (minutes).
@@ -329,7 +331,7 @@ pub const Store = struct {
 
     /// The file written whole: into a file beside it, then put in its
     /// place, so a crash halfway leaves the last one.
-    fn writeFile(io: Io, path: []const u8, text: []const u8) void {
+    pub fn writeFile(io: Io, path: []const u8, text: []const u8) void {
         const cwd = std.Io.Dir.cwd();
         if (std.fs.path.dirname(path)) |dir| cwd.createDirPath(io, dir) catch {};
         var buf: [std.fs.max_path_bytes]u8 = undefined;
