@@ -504,22 +504,32 @@ fn recall(a: *App, c: *ui.Context) bool {
         std.mem.eql(u8, typed, recalled(turns_all[turns_all.len - r.back]))) r.back else 0) else 0;
     if (back == 0 and (std.mem.trim(u8, typed, " \r\n\t").len > 0 or a.attachments.items.len > 0)) return false;
     if (key == .up) {
-        if (back >= turns_all.len) return false;
+        // Past the turns its tasks' reports made: nobody typed those.
+        var to = back + 1;
+        while (to <= turns_all.len and reported(turns_all[turns_all.len - to])) to += 1;
+        if (to > turns_all.len) return false;
         if (!takeKey(c, .up)) return false;
-        a.recall = .{ .session = s.key, .back = back + 1 };
-        draft.setText(a, recalled(turns_all[turns_all.len - back - 1]));
+        a.recall = .{ .session = s.key, .back = to };
+        draft.setText(a, recalled(turns_all[turns_all.len - to]));
         return true;
     }
     if (back == 0) return false;
     if (!takeKey(c, .down)) return false;
-    if (back == 1) {
+    var to = back - 1;
+    while (to > 0 and reported(turns_all[turns_all.len - to])) to -= 1;
+    if (to == 0) {
         a.recall = null;
         draft.setText(a, "");
     } else {
-        a.recall = .{ .session = s.key, .back = back - 1 };
-        draft.setText(a, recalled(turns_all[turns_all.len - back + 1]));
+        a.recall = .{ .session = s.key, .back = to };
+        draft.setText(a, recalled(turns_all[turns_all.len - to]));
     }
     return true;
+}
+
+/// The turn was the app's, telling a lead of its tasks.
+fn reported(turn: *const @import("../model/transcript.zig").Turn) bool {
+    return std.mem.startsWith(u8, turn.prompt.items, orchestra.report_mark);
 }
 
 /// A sent prompt as ↑ shows it: what was typed, without what the app sent ahead of it.

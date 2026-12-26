@@ -140,7 +140,11 @@ pub fn question(a: *App, c: *ui.Context, s: *Session, turn: usize, q: tools.Ques
         ui.text(c, "Skip", .{ .size = 13, .weight = .medium, .color = if (skip.hovered()) t.gray_1000 else t.gray_900 });
         skip.end();
         if (comp.press(skip)) {
-            if (a.active) |x| x.skipped = turn;
+            if (a.active) |x| {
+                x.skipped = turn;
+                // Reports that came while it asked.
+                _ = @import("../app/orchestra.zig").wake(a, x);
+            }
         }
     }
     if (chosen) |o| turns.answerQuestion(a, o);

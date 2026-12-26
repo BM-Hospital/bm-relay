@@ -59,6 +59,8 @@ pub const PromptEdit = struct {
 pub const Queued = struct {
     text: []u8,
     images: []Attachment,
+    /// Tasks' reports, from the app rather than the user.
+    report: bool = false,
 
     pub fn deinit(q: Queued, gpa: std.mem.Allocator) void {
         gpa.free(q.text);
@@ -182,6 +184,12 @@ pub const Session = struct {
     tally: ?Tally = null,
     steering: std.ArrayList([]u8) = .empty,
     queue: std.ArrayList(Queued) = .empty,
+    /// Turns it was woken for by its tasks' reports since the user last
+    /// wrote in it (`orchestra.wakes_max`).
+    woken: u32 = 0,
+    /// Since when it waits on the user's approval (ms), kept until its
+    /// task's clock has taken that off; 0 when it does not.
+    asked_since: i64 = 0,
     /// Prompts to send later, soonest first.
     scheduled: std.ArrayList(Scheduled) = .empty,
     /// Its agent's last turn ended on its usage limit: when that resets

@@ -14,6 +14,7 @@ const agent = @import("agent.zig");
 const App = app_mod.App;
 const Session = state.Session;
 const draft = @import("draft.zig");
+const handoff = @import("handoff.zig");
 const limits = @import("limits.zig");
 
 /// Sends the composer's text and attachments: a new turn, or while one
@@ -136,8 +137,17 @@ fn steeredNow(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
 /// its agent is doing: now when it is idle, after the turn when one runs,
 /// once it is up when it starts or was put down. Scheduled prompts go so.
 pub fn deliver(a: *App, s: *Session, text: []const u8, images: []state.Attachment) void {
+    deliverAs(a, s, text, images, false);
+}
+
+/// Sends lead `s` its tasks' reports (`orchestra.wake`), as `deliver` does.
+pub fn deliverReport(a: *App, s: *Session, text: []const u8) void {
+    deliverAs(a, s, text, &.{}, true);
+}
+
+fn deliverAs(a: *App, s: *Session, text: []const u8, images: []state.Attachment, report: bool) void {
     if (s.live() and s.id != null and !s.thread.running()) {
-        _ = startTurn(a, s, text, images);
+        _ = startTurnAs(a, s, text, images, report);
         return;
     }
     const own = a.gpa.dupe(u8, text) catch {
@@ -145,7 +155,7 @@ pub fn deliver(a: *App, s: *Session, text: []const u8, images: []state.Attachmen
         a.gpa.free(images);
         return;
     };
-    s.queue.append(a.gpa, .{ .text = own, .images = images }) catch {
+    s.queue.append(a.gpa, .{ .text = own, .images = images, .report = report }) catch {
         a.gpa.free(own);
         for (images) |x| x.deinit(a.gpa);
         a.gpa.free(images);
@@ -167,7 +177,7 @@ pub fn sendNext(a: *App, s: *Session) bool {
     if (s.queue.items.len == 0) return false;
     const q = s.queue.orderedRemove(0);
     defer a.gpa.free(q.text);
-    return startTurn(a, s, q.text, q.images);
+    return startTurnAs(a, s, q.text, q.images, q.report);
 }
 
 const Op = struct {
@@ -299,6 +309,12 @@ pub fn sendEdit(a: *App, s: *Session) void {
 }
 
 fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment) bool {
+    return startTurnAs(a, s, text, images, false);
+}
+
+/// `report`: the text is tasks' reports the app wakes a lead with, not the
+/// user's words.
+fn startTurnAs(a: *App, s: *Session, text: []const u8, images: []state.Attachment, report: bool) bool {
     defer {
         for (images) |i| i.deinit(a.gpa);
         a.gpa.free(images);
@@ -332,6 +348,16 @@ fn startTurn(a: *App, s: *Session, text: []const u8, images: []state.Attachment)
             o.put(ar, "text", .{ .string = std.fmt.allocPrint(ar, "<instructions>\n{s}\n</instructions>\n\n", .{told}) catch told }) catch {};
             blocks.append(.{ .object = o }) catch {};
         }
+    }
+    // The user's: the reports a lead was not woken for go along. Not ahead of a command, which must come first.
+    if (!report) {
+        s.woken = 0;
+        if (prompt.len > 0 and prompt[0] != '/') if (@import("orchestra.zig").takeReports(a, ar, s)) |r| {
+            var o: std.json.ObjectMap = .empty;
+            o.put(ar, "type", .{ .string = "text" }) catch {};
+            o.put(ar, "text", .{ .string = std.fmt.allocPrint(ar, handoff.reports_open ++ "\n{s}\n" ++ handoff.reports_close ++ "\n\n", .{r}) catch r }) catch {};
+            blocks.append(.{ .object = o }) catch {};
+        };
     }
     if (prompt.len > 0) {
         var o: std.json.ObjectMap = .empty;

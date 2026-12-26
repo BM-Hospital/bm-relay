@@ -73,6 +73,8 @@ pub const Task = struct {
     landed: []const u8 = "",
     /// How its check went: "passed in 4s", "failed (exit 1) in 9s".
     check: []const u8 = "",
+    /// Its lead knows how it ended.
+    told: bool = true,
 };
 
 /// What a folder's tasks run in their worktrees: `setup` once it is made

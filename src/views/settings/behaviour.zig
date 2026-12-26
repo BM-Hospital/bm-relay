@@ -55,7 +55,7 @@ fn general(a: *App, c: *ui.Context) void {
     {
         const r = rows.row(c);
         defer r.end();
-        rows.rowText(c, "Most a task may take", "A task still working then is stopped, and its lead told");
+        rows.rowText(c, "Most a task may take", "A task still working then is stopped, and its lead told. Waiting for your approval does not count");
         const m = a.store.data.task_minutes;
         if (comp.outlineButton(c, if (m == 0) "No limit" else c.print("{d} minutes", .{m}), null)) {
             a.store.data.task_minutes = switch (m) {

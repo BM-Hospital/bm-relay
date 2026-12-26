@@ -40,6 +40,7 @@ fn relayTool(t: *const Tool) ?[2][]const u8 {
     if (std.mem.indexOf(u8, n, "relay") == null) return null;
     if (std.mem.endsWith(u8, n, "wait") or std.mem.indexOf(u8, n, "wait ") != null) return .{ "Waited", "for the tasks it handed out" };
     if (std.mem.indexOf(u8, n, "list_agents") != null) return .{ "Looked", "at the agents here" };
+    if (std.mem.indexOf(u8, n, "read_report") != null) return .{ "Read", "a task's whole report" };
     if (std.mem.indexOf(u8, n, "stop_task") != null) return .{ "Stopped", field(t, "task_id") orelse "a task" };
     if (std.mem.indexOf(u8, n, "message") != null) return .{ "Messaged", field(t, "task_id") orelse "a task" };
     return null;

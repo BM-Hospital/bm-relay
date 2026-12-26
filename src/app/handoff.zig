@@ -15,6 +15,9 @@ const prompt_max: usize = 4 * 1024;
 
 pub const open_tag = "<previous-conversation";
 pub const close_tag = "</previous-conversation>";
+/// Tasks' reports sent along with a prompt of the user's.
+pub const reports_open = "<task-reports>";
+pub const reports_close = "</task-reports>";
 
 /// The conversation of `th`, held with agent `agent`, as the text that
 /// goes ahead of the next agent's first prompt. Null when it has no turns.
@@ -162,7 +165,7 @@ pub fn markdown(gpa: std.mem.Allocator, title: []const u8, th: *const transcript
 pub const output_lines = 8;
 
 /// `text` without the blocks the app sent ahead of a prompt (another
-/// agent's conversation, the instructions), as an agent replays it.
+/// agent's conversation, the instructions, tasks' reports), as an agent replays it.
 pub fn strip(text: []const u8) []const u8 {
     var rest = text;
     while (true) {
@@ -173,6 +176,9 @@ pub fn strip(text: []const u8) []const u8 {
         } else if (std.mem.startsWith(u8, t, "<instructions>")) {
             const end = std.mem.indexOf(u8, t, "</instructions>") orelse return rest;
             rest = t[end + "</instructions>".len ..];
+        } else if (std.mem.startsWith(u8, t, reports_open)) {
+            const end = std.mem.indexOf(u8, t, reports_close) orelse return rest;
+            rest = t[end + reports_close.len ..];
         } else return if (rest.ptr == text.ptr) text else t;
     }
 }
@@ -219,6 +225,7 @@ test "a conversation carried: asked, answered, calls in a line, thoughts left ou
     defer gpa.free(sent);
     try std.testing.expectEqualStrings("and now the signup test", strip(sent));
     try std.testing.expectEqualStrings("plain", strip("plain"));
+    try std.testing.expectEqualStrings("merge it", strip(reports_open ++ "\nt1 done\n" ++ reports_close ++ "\n\nmerge it"));
 }
 
 test "a long conversation keeps its newest turns, within the budget" {

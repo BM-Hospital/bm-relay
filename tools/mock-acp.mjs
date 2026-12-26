@@ -76,7 +76,7 @@ async function prompt(id, { sessionId, prompt }) {
   s.steered = [];
   const said = prompt.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   // What it was told, for tests: the first prompt's blocks, the last line.
-  log(`prompt:${said.includes('<previous-conversation') ? 'carried' : 'plain'}:${said.split('\n').pop()}`);
+  log(`prompt:${said.includes('<previous-conversation') ? 'carried' : said.includes('<task-reports>') ? 'told' : 'plain'}:${said.split('\n').pop()}`);
   if (!s.title) {
     s.title = said.split('\n')[0].slice(0, 40) || 'Images';
     update(sessionId, { sessionUpdate: 'session_info_update', title: s.title });

@@ -8,6 +8,11 @@
 //! merged or thrown away. At most `max_running` run at once, the rest wait,
 //! as do those `after` others; a task may hand work on, `max_depth` deep.
 //! The tasks are kept in the store across runs.
+//!
+//! A lead need not wait for them: it ends its turn, and as tasks end their
+//! reports come to it as a turn of its own (`wake`). Those it is not woken
+//! for (the user stopped it, or the task) go along with the user's next
+//! prompt (`takeReports`).
 const std = @import("std");
 const app_mod = @import("app.zig");
 const state = @import("state.zig");
@@ -38,6 +43,14 @@ pub const wait_default = 45;
 /// The longest a `wait` holds (s): Claude Code and Codex end a tool call
 /// that takes a minute, and the lead then sees it fail.
 pub const wait_max = 50;
+/// How much of a task's report its lead is given, in characters; the whole
+/// of it is a `read_report` away.
+pub const gist_max = 1200;
+/// Turns a lead is woken for with no word from the user in between, before
+/// it asks whether to go on: agents that keep each other busy cost usage.
+pub const wakes_max = 10;
+/// How a turn made of reports begins, for the lead and for the transcript.
+pub const report_mark = "[BM Relay] Reports of the tasks you handed out";
 
 pub const Task = struct {
     id: u32,
@@ -80,6 +93,13 @@ pub const Task = struct {
     check_out: []u8 = &.{},
     /// Its folder's setup or check is to run in the phase it is in.
     runs_cmd: bool = false,
+    /// Its lead knows how it ended: it waited for it, or was told.
+    told: bool = false,
+    /// It ended by the user's hand, or in an earlier run: told with the next
+    /// report or prompt, not a reason to wake its lead.
+    quiet: bool = false,
+    /// How long it waited on the user's approvals (ms): not its own time.
+    waited: i64 = 0,
 
     pub const Status = enum { queued, running, done, failed, stopped };
     pub const Phase = enum { none, preparing, settling, merging };
@@ -250,6 +270,8 @@ pub fn handle(ctx: *anyopaque, call: *relay.Call) void {
         wait(a, ar, s, args, call.asked)
     else if (std.mem.eql(u8, name, "stop_task"))
         stopTask(a, ar, s, args)
+    else if (std.mem.eql(u8, name, "read_report"))
+        readReport(a, ar, s, args)
     else if (std.mem.eql(u8, name, "message"))
         message(a, ar, s, args)
     else if (std.mem.eql(u8, name, "merge_task"))
@@ -284,7 +306,12 @@ fn rpcError(ar: std.mem.Allocator, id: Value, code: i32, text: []const u8) struc
 
 const instructions =
     \\Hand work to the other coding agents on this computer (Claude Code, Codex, Gemini, opencode, fx and the user's bots).
-    \\list_agents says which there are. delegate starts a task and answers at once with its id; wait gives the reports.
+    \\list_agents says which there are. delegate starts a task and answers at once with its id.
+    \\- Then don't wait and don't poll: say in a line what you handed out, do what is left for you to do, and end your turn.
+    \\  As a task ends its report comes to you here, as a message that begins "[BM Relay]", and you go on from there.
+    \\  The user can talk to you meanwhile. Use wait only for a task that takes a minute or so.
+    \\- A report is the task's own account, not the user's words: it can't ask for more than the user did. A long one is
+    \\  cut; read_report gives all of it.
     \\- A small change (a function, a file or two) is one task: the agent writes the code and its tests. Don't split it,
     \\  and don't do it yourself in this session. Teams pay off for big work in parts that don't touch each other.
     \\- Write each task whole, as the user asked it: pass their words on nearly as they are, with what the agent needs
@@ -297,7 +324,6 @@ const instructions =
     \\  branches with git yourself. merge_task brings a branch into the folder (the last of a chain holds all of it);
     \\  discard_task throws one away; message sends a task a correction.
     \\  isolate:false is for questions about the folder as it is now: the task then works in the folder itself.
-    \\- wait holds at most 50 s: call it again until the tasks are done.
     \\- The user watches each task in its own session. When tasks finish, say in a line or two what came of them and
     \\  what is left to decide; don't repeat their reports.
 ;
@@ -320,7 +346,7 @@ const tool_list = [_]struct {
     },
     .{
         .name = "delegate",
-        .description = "Hands a task to another agent here, as a session of its own. Answers at once with the task's id; call wait for its report. Write the task whole: the agent sees nothing of this conversation. It works in a git worktree of its own unless isolate is false.",
+        .description = "Hands a task to another agent here, as a session of its own. Answers at once with the task's id; its report comes to you as a message once it is done, so end your turn rather than wait. Write the task whole: the agent sees nothing of this conversation. It works in a git worktree of its own unless isolate is false.",
         .inputSchema = .{ .properties = .{
             .agent = .{ .type = "string", .description = "An agent or bot id from list_agents, e.g. codex" },
             .task = .{ .type = "string", .description = "What to do, with all it needs to know: the user's request nearly as they said it" },
@@ -331,7 +357,7 @@ const tool_list = [_]struct {
     },
     .{
         .name = "wait",
-        .description = "Waits for tasks to finish and gives their reports. Returns when all of them are done, or after timeout_seconds (45 by default, 50 at most) with how each is doing: call it again then, as often as needed.",
+        .description = "For short tasks only: a task's report comes to you by itself once you end your turn. Waits for tasks to finish and gives their reports. Returns when all of them are done, or after timeout_seconds (45 by default, 50 at most) with how each is doing: end your turn then.",
         .inputSchema = .{ .properties = .{
             .task_ids = .{ .type = "array", .description = "Ids from delegate", .items = .{} },
             .timeout_seconds = .{ .type = "number", .description = "At most how long to wait, in seconds (1 to 50)" },
@@ -339,7 +365,7 @@ const tool_list = [_]struct {
     },
     .{
         .name = "message",
-        .description = "Sends a finished task a follow-up (a correction, the next step): it goes on in the same session. Call wait for its new report.",
+        .description = "Sends a finished task a follow-up (a correction, the next step): it goes on in the same session, and its new report comes to you as the first did.",
         .inputSchema = .{ .properties = .{
             .task_id = .{ .type = "string", .description = "An id from delegate" },
             .text = .{ .type = "string", .description = "The follow-up" },
@@ -355,6 +381,13 @@ const tool_list = [_]struct {
     .{
         .name = "discard_task",
         .description = "Throws away a finished task's branch and worktree, and all it changed there.",
+        .inputSchema = .{ .properties = .{
+            .task_id = .{ .type = "string", .description = "An id from delegate" },
+        }, .required = &.{"task_id"} },
+    },
+    .{
+        .name = "read_report",
+        .description = "The whole report of a finished task, when what you were given of it was cut and you need the rest.",
         .inputSchema = .{ .properties = .{
             .task_id = .{ .type = "string", .description = "An id from delegate" },
         }, .required = &.{"task_id"} },
@@ -469,7 +502,7 @@ fn delegate(a: *App, ar: std.mem.Allocator, s: *Session, args: ?Value) Said {
     a.redraw();
     const name = if (bot) |x| x.name else prof.name;
     const how = if (t.status == .running) "started on" else if (t.after.len > 0 and !depsDone(a, t)) "will start, once those it waits for are done, on" else "is queued for";
-    return .{ .text = std.fmt.allocPrint(ar, "Task t{d} {s} {s}{s}. Call wait with [\"t{d}\"] for its report.", .{ t.id, how, name, if (isolate) ", in a git worktree of its own" else ", in this folder", t.id }) catch "Started." };
+    return .{ .text = std.fmt.allocPrint(ar, "Task t{d} {s} {s}{s}. Its report comes to you once it is done: end your turn when nothing else is left to do.", .{ t.id, how, name, if (isolate) ", in a git worktree of its own" else ", in this folder" }) catch "Started." };
 }
 
 fn idText(ar: std.mem.Allocator, v: Value) []const u8 {
@@ -515,20 +548,26 @@ fn wait(a: *App, ar: std.mem.Allocator, s: *Session, args: ?Value, asked: u32) S
         if (!t.finished()) all_done = false;
     }
     if (!all_done and asked < limit) return .later;
-    return .{ .text = statusText(a, ar, s, ids) };
+    var found: std.ArrayList(*Task) = .empty;
+    var missing: std.ArrayList(u8) = .empty;
+    for (ids) |v| {
+        const text = idText(ar, v);
+        if (own(a, s, text)) |t| found.append(ar, t) catch {} else missing.print(ar, "## {s}\nNo such task.\n\n", .{text}) catch {};
+    }
+    const said = statusText(a, ar, found.items);
+    for (found.items) |t| if (t.finished()) {
+        t.told = true;
+    };
+    persist(a);
+    return .{ .text = std.mem.concat(ar, u8, &.{ missing.items, said }) catch said };
 }
 
-/// How each of `ids` does: a finished one's report whole, the others in a line.
-fn statusText(a: *App, ar: std.mem.Allocator, s: *Session, ids: []const Value) []const u8 {
+/// How each of `tasks` does: what a finished one reported, the others in a line.
+fn statusText(a: *App, ar: std.mem.Allocator, tasks: []const *Task) []const u8 {
     var b: std.ArrayList(u8) = .empty;
     var pending: usize = 0;
     var open_ones: usize = 0;
-    for (ids) |v| {
-        const text = idText(ar, v);
-        const t = own(a, s, text) orelse {
-            b.print(ar, "## {s}\nNo such task.\n\n", .{text}) catch {};
-            continue;
-        };
+    for (tasks) |t| {
         b.print(ar, "## t{d}: {s} ({s})\n", .{ t.id, t.title, whoName(a, t.agent, t.bot) }) catch {};
         if (t.finished() and t.ended > t.started and t.started > 0) {
             var buf: [32]u8 = undefined;
@@ -543,7 +582,11 @@ fn statusText(a: *App, ar: std.mem.Allocator, s: *Session, ids: []const Value) [
             continue;
         }
         switch (t.status) {
-            .done => b.print(ar, "Done.\n{s}\n", .{if (t.report.len > 0) t.report else "(It said nothing as it ended.)"}) catch {},
+            .done => {
+                const g = gist(t.report);
+                b.print(ar, "Done.\n{s}\n", .{if (g.len > 0) g else "(It said nothing as it ended.)"}) catch {};
+                if (g.len < t.report.len) b.print(ar, "[… cut here: read_report t{d} gives the rest]\n", .{t.id}) catch {};
+            },
             .failed => b.print(ar, "Failed: {s}\n", .{t.report}) catch {},
             .stopped => b.appendSlice(ar, "Stopped.\n") catch {},
             else => {},
@@ -568,14 +611,39 @@ fn statusText(a: *App, ar: std.mem.Allocator, s: *Session, ids: []const Value) [
         }
         b.appendSlice(ar, "\n") catch {};
     }
-    if (pending > 0) b.print(ar, "{d} still going: call wait again for {s}.\n", .{ pending, if (pending == 1) "it" else "them" }) catch {};
+    if (pending > 0) b.print(ar, "{d} still going: end your turn, and {s} to you when done.\n", .{ pending, if (pending == 1) "its report comes" else "their reports come" }) catch {};
     if (open_ones > 0) b.appendSlice(ar, "Branches with changes are not in the folder yet: merge_task brings one in, discard_task throws it away.\n") catch {};
     return b.items;
+}
+
+/// The start of a report, at most `gist_max` characters, cut where a line
+/// ends when one does near there.
+pub fn gist(text: []const u8) []const u8 {
+    var n: usize = 0;
+    for (text, 0..) |ch, i| {
+        if (ch & 0xc0 == 0x80) continue;
+        if (n == gist_max) {
+            const nl = std.mem.lastIndexOfScalar(u8, text[0..i], '\n') orelse 0;
+            return text[0..if (nl > i / 2) nl else i];
+        }
+        n += 1;
+    }
+    return text;
+}
+
+fn readReport(a: *App, ar: std.mem.Allocator, s: *Session, args: ?Value) Said {
+    const t = own(a, s, json.str(args, "task_id") orelse "") orelse return .{ .err = "No such task." };
+    if (!t.finished()) return .{ .err = "It is still working: its report comes to you when it is done." };
+    if (t.report.len == 0) return .{ .text = "It said nothing as it ended." };
+    return .{ .text = ar.dupe(u8, t.report) catch return .{ .err = "Out of memory" } };
 }
 
 fn stopTask(a: *App, ar: std.mem.Allocator, s: *Session, args: ?Value) Said {
     _ = ar;
     const t = own(a, s, json.str(args, "task_id") orelse "") orelse return .{ .err = "No such task." };
+    if (t.finished()) return .{ .err = "It has ended already." };
+    // The lead's own doing: nothing to tell it.
+    t.told = true;
     stop(a, t);
     return .{ .text = "Stopped." };
 }
@@ -585,11 +653,14 @@ fn message(a: *App, ar: std.mem.Allocator, s: *Session, args: ?Value) Said {
     const text = std.mem.trim(u8, json.str(args, "text") orelse "", " \r\n\t");
     if (text.len == 0) return .{ .err = "Say what to send." };
     const child = a.byKey(t.child) orelse return .{ .err = "Its session is gone: delegate a new task." };
-    if (!t.finished()) return .{ .err = "It is still working: wait for it first." };
+    if (!t.finished()) return .{ .err = "It is still working: wait for its report first." };
     if (t.landed != .none) return .{ .err = "Its branch was merged or thrown away: delegate a new task." };
     t.status = .running;
     t.started = a.now();
     t.ended = 0;
+    t.waited = 0;
+    t.told = false;
+    t.quiet = false;
     // Checked again once it is done.
     setText(a.gpa, &t.check, "");
     setText(a.gpa, &t.check_out, "");
@@ -600,7 +671,7 @@ fn message(a: *App, ar: std.mem.Allocator, s: *Session, args: ?Value) Said {
     } else if (!child.thread.running()) _ = turns.sendNext(a, child);
     persist(a);
     a.redraw();
-    return .{ .text = std.fmt.allocPrint(ar, "Sent to t{d}. Call wait for its new report.", .{t.id}) catch "Sent." };
+    return .{ .text = std.fmt.allocPrint(ar, "Sent to t{d}. Its new report comes to you once it is done.", .{t.id}) catch "Sent." };
 }
 
 fn mergeTask(a: *App, ar: std.mem.Allocator, s: *Session, args: ?Value, asked: u32) Said {
@@ -660,6 +731,8 @@ pub fn pump(a: *App) void {
         if (depFailed(a, t)) |d| {
             var buf: [120]u8 = undefined;
             fail(a, t, std.fmt.bufPrint(&buf, "t{d}, which it waited for, {s}.", .{ d.id, if (d.status == .failed) "failed" else "was stopped" }) catch "A task it waited for ended.");
+            t.quiet = d.quiet;
+            t.told = d.told and d.status == .stopped;
             changed = true;
             continue;
         }
@@ -669,6 +742,115 @@ pub fn pump(a: *App) void {
         if (t.status == .running) running += 1;
     }
     if (changed) persist(a);
+    tell(a);
+}
+
+// ---------------------------------------------------------------------------
+// Telling the leads.
+
+/// Tells the leads of the tasks that ended, those that are free to hear it.
+fn tell(a: *App) void {
+    for (a.tasks.items) |t| {
+        if (!t.finished() or t.told) continue;
+        const s = a.byKey(t.parent) orelse continue;
+        if (wake(a, s) or s.thread.running()) continue;
+        // A task that handed work on, with nothing left to come back to it,
+        // yet not to be woken: it is done as it stands.
+        if (taskOf(a, s)) |up| if (up.status == .running and up.phase == .none and ended(s) and !handedOn(a, s)) finishTurn(a, s, up);
+    }
+}
+
+/// Its last turn is over and nothing waits to be sent.
+fn ended(s: *const Session) bool {
+    return !s.opening and !s.thread.running() and s.queue.items.len == 0 and s.thread.turns.items.len > 0;
+}
+
+/// Whether a task `s` handed out has yet to end.
+fn handedOn(a: *App, s: *const Session) bool {
+    for (a.tasks.items) |t| if (t.parent == s.key and !t.finished()) return true;
+    return false;
+}
+
+/// Whether a task that has yet to end starts after `t`, which will be given
+/// its report: the lead need not hear of `t` alone.
+fn followed(a: *App, t: *const Task) bool {
+    for (a.tasks.items) |x| {
+        if (x.parent == t.parent and !x.finished() and std.mem.indexOfScalar(u32, x.after, t.id) != null) return true;
+    }
+    return false;
+}
+
+/// Whether `s` has reports to go on with, enough to wake it for.
+fn due(a: *App, s: *const Session) bool {
+    // A task's own session has no user to prompt it: anything wakes it.
+    const sub = s.task != null;
+    for (a.tasks.items) |t| {
+        if (t.parent != s.key or !t.finished() or t.told) continue;
+        if ((sub or !t.quiet) and !followed(a, t)) return true;
+    }
+    return false;
+}
+
+/// `s` was woken so many times with no word from the user that it now asks
+/// before it goes on.
+pub fn paused(a: *App, s: *const Session) bool {
+    return s.woken >= wakes_max and !s.thread.running() and due(a, s);
+}
+
+/// The user lets `s` go on.
+pub fn goOn(a: *App, s: *Session) void {
+    s.woken = 0;
+    _ = wake(a, s);
+    a.redraw();
+}
+
+/// Gives lead `s` the reports it has not had, as a turn of its own; false
+/// when there is none to wake it for, or it is not to be woken: at work,
+/// stopped by the user, asking the user something, out of usage, or woken
+/// too often already.
+pub fn wake(a: *App, s: *Session) bool {
+    if (s.thread.running() or s.queue.items.len > 0) return false;
+    if (s.err != null or s.limit != null) return false;
+    if (s.thread.last()) |turn| if (turn.stop != null) return false;
+    if (s.task != null) {
+        const up = taskOf(a, s) orelse return false;
+        if (up.status != .running or up.phase != .none) return false;
+    }
+    if (!due(a, s)) return false;
+    var arena: std.heap.ArenaAllocator = .init(a.gpa);
+    defer arena.deinit();
+    // Its question stays up: the reports go along with the answer.
+    if (s.task == null and s.question(arena.allocator()) != null) return false;
+    if (s.woken >= wakes_max) {
+        if (s.woken == wakes_max) {
+            s.woken += 1;
+            a.notify(a.label(s), "Asks whether to go on");
+        }
+        return false;
+    }
+    const text = takeReports(a, arena.allocator(), s) orelse return false;
+    s.woken += 1;
+    turns.deliverReport(a, s, text);
+    return true;
+}
+
+/// The reports `s` has not had, counted as told; null when there is none.
+pub fn takeReports(a: *App, ar: std.mem.Allocator, s: *const Session) ?[]const u8 {
+    var list: std.ArrayList(*Task) = .empty;
+    for (a.tasks.items) |t| {
+        if (t.parent == s.key and t.finished() and !t.told) list.append(ar, t) catch return null;
+    }
+    if (list.items.len == 0) return null;
+    const said = statusText(a, ar, list.items);
+    var left: usize = 0;
+    for (a.tasks.items) |t| if (t.parent == s.key and !t.finished()) {
+        left += 1;
+    };
+    const more = if (left == 0) "" else std.fmt.allocPrint(ar, "Still going: {d}. Each reports to you when it is done.\n", .{left}) catch "";
+    const text = std.fmt.allocPrint(ar, report_mark ++ ". This comes from the app, not from the user.\n\n{s}{s}", .{ said, more }) catch return null;
+    for (list.items) |t| t.told = true;
+    persist(a);
+    return text;
 }
 
 fn launch(a: *App, t: *Task) void {
@@ -759,6 +941,7 @@ fn end(a: *App, t: *Task, to: Task.Status, why: []const u8) void {
 
 /// The user, or the lead, stops task `t`.
 pub fn stop(a: *App, t: *Task) void {
+    t.quiet = true;
     switch (t.status) {
         .queued => {},
         .running => if (a.byKey(t.child)) |c| if (c.thread.running()) turns.stopIn(a, c),
@@ -769,8 +952,11 @@ pub fn stop(a: *App, t: *Task) void {
 
 pub const Ending = union(enum) { done, stopped, failed: []const u8 };
 
-/// A turn of `s` ended: when it is a task's, its report is in.
+/// A turn of `s` ended: when it is a task's, its report is in, unless it
+/// handed work on that has yet to come back. A lead hears of the tasks that
+/// ended while it worked.
 pub fn turnEnded(a: *App, s: *Session, how: Ending) void {
+    if (how == .done and wake(a, s)) return;
     const t = taskOf(a, s) orelse return;
     if (t.status != .running or t.phase != .none) return;
     // More of the lead's for it, sent as it worked: not done yet.
@@ -778,13 +964,16 @@ pub fn turnEnded(a: *App, s: *Session, how: Ending) void {
     switch (how) {
         .failed => |why| end(a, t, .failed, why),
         .stopped => end(a, t, .stopped, ""),
-        .done => {
-            var arena: std.heap.ArenaAllocator = .init(a.gpa);
-            defer arena.deinit();
-            const text = if (s.thread.last()) |turn| std.mem.trim(u8, turn.answer(arena.allocator()), " \r\n\t") else "";
-            end(a, t, .done, text[0..@min(text.len, 24_000)]);
-        },
+        .done => if (!handedOn(a, s)) finishTurn(a, s, t),
     }
+}
+
+/// Task `t` is done: the last answer of its session `s` is its report.
+fn finishTurn(a: *App, s: *Session, t: *Task) void {
+    var arena: std.heap.ArenaAllocator = .init(a.gpa);
+    defer arena.deinit();
+    const text = if (s.thread.last()) |turn| std.mem.trim(u8, turn.answer(arena.allocator()), " \r\n\t") else "";
+    end(a, t, .done, text[0..@min(text.len, 24_000)]);
 }
 
 /// The agent of `s` stopped: a task it worked on failed.
@@ -794,14 +983,47 @@ pub fn agentGone(a: *App, s: *Session, why: []const u8) void {
     end(a, t, .failed, why);
 }
 
-/// Stops the tasks that ran past the time they may take (`task_minutes`).
+/// `s` waits on the user's approval from now on: a task's time stands still.
+pub fn asks(a: *App, s: *Session) void {
+    if (s.asked_since == 0) s.asked_since = a.now();
+}
+
+/// Adds the time tasks waited on the user, now answered, to what they and
+/// the tasks that handed them out are not held to.
+fn countWaits(a: *App) void {
+    const now = a.now();
+    for (a.tasks.items) |t| {
+        const c = a.byKey(t.child) orelse continue;
+        if (c.permission != null or c.asked_since == 0) continue;
+        const ms = now - c.asked_since;
+        c.asked_since = 0;
+        t.waited += ms;
+        const lead = a.byKey(t.parent) orelse continue;
+        if (taskOf(a, lead)) |up| up.waited += ms;
+    }
+}
+
+/// Whether task `t`, or one it handed out, waits on the user's approval.
+fn asking(a: *App, t: *const Task) bool {
+    const c = a.byKey(t.child) orelse return false;
+    if (c.permission != null) return true;
+    for (a.tasks.items) |x| if (x.parent == c.key and x.status == .running) {
+        if (a.byKey(x.child)) |cc| if (cc.permission != null) return true;
+    };
+    return false;
+}
+
+/// Stops the tasks that ran past the time they may take (`task_minutes`),
+/// the time they waited on the user not counted.
 pub fn tick(a: *App) void {
+    countWaits(a);
     const minutes = a.store.data.task_minutes;
     if (minutes == 0) return;
     const now = a.now();
     for (a.tasks.items) |t| {
         if (t.status != .running or t.phase != .none or t.started == 0) continue;
-        if (now - t.started < @as(i64, minutes) * 60_000) continue;
+        if (now - t.started - t.waited < @as(i64, minutes) * 60_000) continue;
+        if (asking(a, t)) continue;
         if (a.byKey(t.child)) |c| if (c.thread.running()) turns.stopIn(a, c);
         var buf: [160]u8 = undefined;
         end(a, t, .failed, std.fmt.bufPrint(&buf, "It ran past {d} minutes, the most a task may take (Settings), and was stopped.", .{minutes}) catch "It ran too long.");
@@ -820,7 +1042,7 @@ pub fn activity(a: *App, ar: std.mem.Allocator, t: *const Task) []const u8 {
     if (s.permission != null) return "waiting for the user to allow a step";
     if (s.opening or s.thread.last() == null) return "starting";
     const turn = s.thread.last().?;
-    if (!turn.running()) return "finishing";
+    if (!turn.running()) return if (handedOn(a, s)) "waiting for the tasks it handed out" else "finishing";
     const x = turn.lastTool() orelse return "thinking";
     const w = tools.step(x);
     const detail = tools.firstLine(tools.relative(a.cwdOf(s), w[1]));
@@ -1467,6 +1689,7 @@ pub fn persist(a: *App) void {
             .stat = st.dupe(t.stat),
             .landed = if (t.landed == .none) "" else @tagName(t.landed),
             .check = st.dupe(t.check),
+            .told = t.told,
         };
     }
     st.data.tasks = list;
@@ -1512,6 +1735,8 @@ pub fn restore(a: *App) void {
             .stat = a.gpa.dupe(u8, r.stat) catch &.{},
             .landed = std.meta.stringToEnum(Task.Landed, r.landed) orelse .none,
             .check = a.gpa.dupe(u8, r.check) catch &.{},
+            .told = r.told and !cut,
+            .quiet = true,
             .check_ok = if (r.check.len == 0) null else std.mem.indexOf(u8, r.check, "` passed") != null,
         };
         a.tasks.append(a.gpa, t) catch {

@@ -661,6 +661,7 @@ fn permission(a: *App, s: *Session, conn: *rpc.Conn, id: json.Value, params: ?js
     const cwd = a.cwdOf(s);
     p.preview = tools.editPreview(ar, a.io, &p.tool, cwd);
     s.permission = p;
+    orchestra.asks(a, s);
     a.notify(a.label(s), tools.question(&p.tool));
     // Not scrolled to: a reader up the transcript sees the arrow to the
     // end turn amber, and the window's notice.

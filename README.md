@@ -110,6 +110,11 @@ làm việc gì, việc nào song song, việc nào "sau khi … xong", việc n
 - Mỗi task là một session riêng, nằm dưới lead trong sidebar. Dải task
   trên ô soạn cho biết ai đang làm gì; bấm vào bước trong timeline để xem
   task bên phải. Task xin quyền thì card hiện ngay trong session lead.
+- Giao việc xong lead kết thúc lượt, không ngồi chờ: task nào xong thì báo
+  cáo tự gửi về và lead làm tiếp. Trong lúc đó vẫn chat với lead được. Task
+  bạn tự tắt thì không đánh thức lead, chỉ được kể kèm ở tin nhắn sau của
+  bạn. Lead tự chạy quá 10 lượt liên tiếp mà bạn không nhắn gì thì app hỏi
+  trước khi cho chạy tiếp.
 - Task có thể sửa file chạy trong **git worktree riêng**, trên nhánh
   `relay/t<N>-…`, từ commit gần nhất (thay đổi chưa commit không có trong
   đó). Xong thì app commit phần còn lại, đếm file đổi (+/−) và gửi kèm
@@ -117,11 +122,12 @@ làm việc gì, việc nào song song, việc nào "sau khi … xong", việc n
 - Tối đa 3 task chạy cùng lúc; task có thể giao tiếp một cấp nữa. Task
   được lưu qua lần khởi động lại.
 - Settings → Behaviour: cho task trong worktree chạy không cần hỏi (mặc
-  định tắt), thời gian tối đa một task (mặc định 30 phút).
+  định tắt), thời gian tối đa một task (mặc định 30 phút, không tính lúc
+  chờ bạn duyệt).
 
 Bên dưới, app chạy một MCP server cục bộ (127.0.0.1, token riêng cho mỗi
 lead) với các tool `list_agents`, `delegate` (`after`, `isolate`), `wait`,
-`message`, `stop_task`, `merge_task`, `discard_task`. Agent hỗ trợ MCP qua
+`message`, `read_report`, `stop_task`, `merge_task`, `discard_task`. Agent hỗ trợ MCP qua
 HTTP kết nối thẳng; agent khác chạy `bm-relay --mcp-bridge <port>` làm cầu
 nối stdio.
 

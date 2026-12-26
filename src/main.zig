@@ -220,6 +220,7 @@ test {
     _ = @import("views/timeline_test.zig");
     _ = @import("views/composer_test.zig");
     _ = @import("views/thread_test.zig");
+    _ = @import("app/reports_test.zig");
     _ = @import("views/agents_test.zig");
     _ = @import("model/results.zig");
     _ = @import("app/pins.zig");

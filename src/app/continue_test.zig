@@ -112,7 +112,7 @@ pub const Setup = struct {
         gpa.free(ws.path);
         ws.path = try gpa.dupe(u8, dir_path);
         ws.name = std.fs.path.basename(ws.path);
-        st.s = state.Session.create(gpa, 1, "mock");
+        st.s = state.Session.create(gpa, st.a.newKey(), "mock");
         try ws.sessions.append(gpa, st.s);
         st.a.active = st.s;
         agent.connect(st.a, st.s, ws, .new);
