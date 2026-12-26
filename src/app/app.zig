@@ -68,6 +68,8 @@ pub const App = struct {
 
     composer: ui.TextArea,
     attachments: std.ArrayList(state.Attachment) = .empty,
+    /// The other sessions' drafts, and their file.
+    drafts: @import("drafts.zig").State = .{},
     /// Drags over the window: files from Explorer or Finder onto the
     /// composer (`myzig.systemDrop`).
     dnd: ui.DragDrop = .{},
@@ -282,6 +284,7 @@ pub const App = struct {
     }
 
     pub fn deinit(a: *App) void {
+        @import("drafts.zig").deinit(a);
         @import("orchestra.zig").deinit(a);
         @import("awake.zig").release(a);
         @import("rewind.zig").clearAsked(a);

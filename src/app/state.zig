@@ -78,6 +78,8 @@ pub const Scheduled = struct {
     at: i64,
     /// Asked for by the limit's banner: "continue" once it resets.
     after_limit: bool = false,
+    /// Its time passed while the app was closed: it waits for the user.
+    missed: bool = false,
 
     pub fn deinit(q: Scheduled, gpa: std.mem.Allocator) void {
         gpa.free(q.text);
@@ -198,6 +200,8 @@ pub const Session = struct {
     /// The calls the app allowed without asking (by a rule of `grants`, or
     /// as only reading): their steps carry a shield.
     allowed_ahead: std.StringHashMapUnmanaged(void) = .empty,
+    /// What was typed in it, while another is shown (`drafts`).
+    draft: @import("drafts.zig").Draft = .{},
     /// The files its turns found and left (`rewind`).
     files: @import("rewind.zig").State = .{},
     /// Its turns as a virtual list (`ui.measuredList`): only those in view
@@ -282,6 +286,7 @@ pub const Session = struct {
         while (ids.next()) |k| gpa.free(k.*);
         s.allowed_ahead.deinit(gpa);
         s.files.deinit(gpa);
+        s.draft.deinit(gpa);
         gpa.destroy(s);
     }
 

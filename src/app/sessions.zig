@@ -13,6 +13,7 @@ const jobs = @import("../host/jobs.zig");
 const tools = @import("../model/tools.zig");
 const store_mod = @import("../host/store.zig");
 const handoff = @import("handoff.zig");
+const drafts = @import("drafts.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -58,6 +59,7 @@ pub fn listSaved(a: *App, w: *Workspace) void {
         // A task's session opened again later: a session of its own now.
         if (s.parent_id != null) s.depth = 1;
         w.sessions.append(a.gpa, s) catch {};
+        drafts.adopt(a, s);
     }
     sortSessions(a, w);
 }
@@ -263,6 +265,7 @@ pub fn removeFolder(a: *App, index: usize) void {
     if (index >= a.workspaces.items.len) return;
     const w = a.workspaces.orderedRemove(index);
     for (w.sessions.items) |s| {
+        drafts.leave(a, s);
         if (a.active == s) a.active = null;
         if (a.beside == s) a.beside = null;
     }
@@ -401,6 +404,7 @@ pub fn fork(a: *App, s: *Session, upto: usize, prompt: ?[]const u8) void {
 }
 
 fn show(a: *App, s: *Session) void {
+    drafts.show(a, s);
     a.active = s;
     s.unseen = false;
     // Its tab shows in the sidebar.
@@ -446,6 +450,7 @@ pub fn removeSession(a: *App, s: *Session) void {
         }
         a.store.save();
     }
+    drafts.leave(a, s);
     _ = w.sessions.orderedRemove(i);
     if (a.active == s) a.active = null;
     if (a.beside == s) a.beside = null;
@@ -483,6 +488,7 @@ pub fn purgeArchived(a: *App, id: []const u8) void {
 
 /// Forgets an archived session for good (the agent may keep its own copy).
 pub fn deleteArchived(a: *App, id: []const u8) void {
+    drafts.forget(a, id);
     a.store.forgetSession(id);
     a.store.save();
     a.redraw();

@@ -1,12 +1,21 @@
 //! Git through its command line: the branch, what changed, diffs,
 //! staging (what a turn changed: `checkpoint.zig`). Every function blocks:
 //! call them off the main thread.
+//!
+//! A repository's own config can name programs git runs as it only reads
+//! (`core.fsmonitor`, a filter, an external diff, a hook), and a folder
+//! someone sent brings its config along. So what the app runs on its own is
+//! guarded: the repository's programs do not run (`guard`). What the user
+//! asks for (`asked`: staging, switching, fetching) runs as in a terminal.
 const std = @import("std");
 const Io = std.Io;
 
 /// The environment git runs with: the app's, with prompts off. Set once
 /// by `init`, then only read.
 var env: ?std.process.Environ.Map = null;
+/// The same for guarded runs: they reach no remote. A partial clone would
+/// fetch what it lacks, through programs its config names.
+var guarded_env: ?std.process.Environ.Map = null;
 pub var temp_dir: []const u8 = ".";
 
 pub fn init(gpa: std.mem.Allocator, base: *const std.process.Environ.Map) void {
@@ -15,17 +24,26 @@ pub fn init(gpa: std.mem.Allocator, base: *const std.process.Environ.Map) void {
     m.put("GIT_OPTIONAL_LOCKS", "0") catch {};
     m.put("LC_ALL", "C") catch {};
     env = m;
+    if (m.clone(gpa)) |copy| {
+        var g = copy;
+        g.put("GIT_NO_LAZY_FETCH", "1") catch {};
+        g.put("GIT_ALLOW_PROTOCOL", "none") catch {};
+        guarded_env = g;
+    } else |_| {}
     temp_dir = base.get("TEMP") orelse base.get("TMPDIR") orelse base.get("TMP") orelse "/tmp";
 }
 
-/// The environment, for a command run elsewhere.
+/// The environment, for a guarded command run elsewhere (with `no_hooks`).
 pub fn environ() ?*const std.process.Environ.Map {
-    return if (env) |*m| m else null;
+    return if (guarded_env) |*m| m else null;
 }
 
 pub fn deinit() void {
     if (env) |*m| m.deinit();
     env = null;
+    if (guarded_env) |*m| m.deinit();
+    guarded_env = null;
+    lookups = @splat(.{});
 }
 
 pub const Change = struct {
@@ -50,16 +68,152 @@ pub const DiffLine = struct {
 /// What a command printed, or why it failed.
 pub const Out = union(enum) { ok: []u8, err: []const u8 };
 
-/// `with`: what is set besides, for this run.
+/// Commands the user, or a lead the user set to work, asked for.
+const asked = [_][]const u8{ "add", "branch", "checkout", "commit", "fetch", "merge", "restore", "switch", "worktree" };
+/// Those that may run the repository's filters or its file monitor.
+const reads_files = [_][]const u8{ "add", "checkout", "diff", "ls-files", "status", "update-index" };
+
+pub const no_hooks = [_][]const u8{ "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false" };
+
+fn oneOf(list: []const []const u8, s: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, s)) return true;
+    return false;
+}
+
+/// The command in `args`, past the settings given ahead of it.
+fn command(args: []const []const u8) usize {
+    var i: usize = 0;
+    while (i + 2 < args.len and std.mem.eql(u8, args[i], "-c")) i += 2;
+    return i;
+}
+
+/// What a repository's config sets that would run a program, put back to
+/// what the user's own config says, or to nothing.
+const Own = struct {
+    /// As git takes them: "-c", "key=value".
+    args: []const []const u8 = &.{},
+    /// It has filters of its own, which are off then.
+    filters: bool = false,
+};
+
+/// What `own` found lately: a refresh runs several commands in a moment.
+const Lookup = struct { cwd: u64 = 0, at: i64 = 0, clean: bool = false };
+var lookups: [8]Lookup = @splat(.{});
+var lookups_lock: Io.Mutex = .init;
+const lookup_ms = 1000;
+
+fn own(ar: std.mem.Allocator, io: Io, cwd: []const u8) error{ OutOfMemory, Refused }!Own {
+    const id = std.hash.Wyhash.hash(1, cwd);
+    const now = Io.Clock.awake.now(io).toMilliseconds();
+    {
+        lookups_lock.lockUncancelable(io);
+        defer lookups_lock.unlock(io);
+        for (lookups) |l| if (l.cwd == id and l.clean and now - l.at < lookup_ms) return .{};
+    }
+    const found = try read(ar, io, cwd);
+    // Only that there is nothing is kept: the usual answer.
+    lookups_lock.lockUncancelable(io);
+    defer lookups_lock.unlock(io);
+    var slot = &lookups[0];
+    for (&lookups) |*l| {
+        if (l.cwd == id) {
+            slot = l;
+            break;
+        }
+        if (l.at < slot.at) slot = l;
+    }
+    slot.* = .{ .cwd = id, .at = now, .clean = found.args.len == 0 };
+    return found;
+}
+
+fn read(ar: std.mem.Allocator, io: Io, cwd: []const u8) error{ OutOfMemory, Refused }!Own {
+    const text = switch (exec(ar, io, cwd, &.{ "config", "--show-scope", "-z", "--get-regexp", "^(core\\.fsmonitor|filter\\..+\\.(clean|smudge|process))$" }, environ())) {
+        .ok => |s| s,
+        // It fails without a word when nothing is set.
+        .err => |e| return if (std.mem.eql(u8, e, "git failed")) .{} else error.Refused,
+    };
+    return parseOwn(ar, text);
+}
+
+/// Reads git's "scope NUL key LF value NUL" list.
+fn parseOwn(ar: std.mem.Allocator, text: []const u8) error{ OutOfMemory, Refused }!Own {
+    const Set = struct { theirs: bool, key: []const u8, value: []const u8 };
+    var sets: std.ArrayList(Set) = .empty;
+    var it = std.mem.splitScalar(u8, text, 0);
+    while (it.next()) |scope| {
+        const kv = it.next() orelse break;
+        const nl = std.mem.indexOfScalar(u8, kv, '\n');
+        const mine = std.mem.eql(u8, scope, "global") or std.mem.eql(u8, scope, "system") or std.mem.eql(u8, scope, "command");
+        try sets.append(ar, .{ .theirs = !mine, .key = kv[0 .. nl orelse kv.len], .value = if (nl) |i| kv[i + 1 ..] else "true" });
+    }
+    var out: std.ArrayList([]const u8) = .empty;
+    var filters = false;
+    for (sets.items) |x| {
+        if (!x.theirs) continue;
+        const monitor = std.mem.eql(u8, x.key, "core.fsmonitor");
+        // Git's own monitor, or none: no program of theirs.
+        if (monitor and (std.mem.eql(u8, x.value, "true") or std.mem.eql(u8, x.value, "false"))) continue;
+        // Can't be named on a command line, so can't be put back.
+        if (std.mem.indexOfScalar(u8, x.key, '=') != null) return error.Refused;
+        var to: ?[]const u8 = null;
+        for (sets.items) |y| if (!y.theirs and std.mem.eql(u8, x.key, y.key)) {
+            to = y.value;
+        };
+        try out.appendSlice(ar, &.{ "-c", try std.fmt.allocPrint(ar, "{s}={s}", .{ x.key, to orelse if (monitor) "false" else "" }) });
+        if (monitor) continue;
+        if (to != null and std.mem.eql(u8, to.?, x.value)) continue;
+        filters = true;
+        // Else git fails on a file whose filter is missing.
+        const name = x.key[0..std.mem.lastIndexOfScalar(u8, x.key, '.').?];
+        if (to == null) try out.appendSlice(ar, &.{ "-c", try std.fmt.allocPrint(ar, "{s}.required=false", .{name}) });
+    }
+    return .{ .args = out.items, .filters = filters };
+}
+
+/// Whether the repository at `cwd` has filters of its own (git-crypt's):
+/// guarded, git would read and write its files without them. True when it
+/// can't be told.
+pub fn ownFilters(gpa: std.mem.Allocator, io: Io, cwd: []const u8) bool {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    return (own(arena.allocator(), io, cwd) catch return true).filters;
+}
+
+/// `args` such that nothing the repository's config names runs.
+fn guard(ar: std.mem.Allocator, io: Io, cwd: []const u8, args: []const []const u8) error{ OutOfMemory, Refused }![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.appendSlice(ar, &no_hooks);
+    const at = command(args);
+    const name = args[at];
+    if (oneOf(&reads_files, name)) try out.appendSlice(ar, (try own(ar, io, cwd)).args);
+    try out.appendSlice(ar, args[0 .. at + 1]);
+    if (std.mem.eql(u8, name, "diff")) try out.appendSlice(ar, &.{ "--no-ext-diff", "--no-textconv" });
+    // Looking for changes inside a submodule runs git there, by its config.
+    if (std.mem.eql(u8, name, "diff") or std.mem.eql(u8, name, "status")) try out.append(ar, "--ignore-submodules=dirty");
+    try out.appendSlice(ar, args[at + 1 ..]);
+    return out.items;
+}
+
+fn runGuarded(gpa: std.mem.Allocator, io: Io, cwd: []const u8, args: []const []const u8, e: ?*const std.process.Environ.Map) Out {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const safe = guard(arena.allocator(), io, cwd, args) catch |er| return .{ .err = gpa.dupe(u8, switch (er) {
+        error.OutOfMemory => "Out of memory",
+        error.Refused => "This folder's git config can't be read safely",
+    }) catch &.{} };
+    return exec(gpa, io, cwd, safe, e);
+}
+
+/// A guarded run, whatever the command. `with`: what is set besides.
 pub fn runWith(gpa: std.mem.Allocator, io: Io, cwd: []const u8, args: []const []const u8, with: []const [2][]const u8) Out {
-    const base = if (env) |*m| m else return .{ .err = gpa.dupe(u8, "git is not set up") catch &.{} };
+    const base = if (guarded_env) |*m| m else return .{ .err = gpa.dupe(u8, "git is not set up") catch &.{} };
     var m = base.clone(gpa) catch return .{ .err = gpa.dupe(u8, "Out of memory") catch &.{} };
     defer m.deinit();
     for (with) |kv| m.put(kv[0], kv[1]) catch {};
-    return runEnv(gpa, io, cwd, args, &m);
+    return runGuarded(gpa, io, cwd, args, &m);
 }
 
-fn runEnv(gpa: std.mem.Allocator, io: Io, cwd: []const u8, args: []const []const u8, e: ?*const std.process.Environ.Map) Out {
+fn exec(gpa: std.mem.Allocator, io: Io, cwd: []const u8, args: []const []const u8, e: ?*const std.process.Environ.Map) Out {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     argv.appendSlice(gpa, &.{ "git", "-c", "core.quotepath=off", "-c", "color.ui=false" }) catch return .{ .err = gpa.dupe(u8, "Out of memory") catch &.{} };
@@ -83,7 +237,8 @@ fn runEnv(gpa: std.mem.Allocator, io: Io, cwd: []const u8, args: []const []const
 }
 
 pub fn run(gpa: std.mem.Allocator, io: Io, cwd: []const u8, args: []const []const u8) Out {
-    return runEnv(gpa, io, cwd, args, if (env) |*m| m else null);
+    if (oneOf(&asked, args[command(args)])) return exec(gpa, io, cwd, args, if (env) |*m| m else null);
+    return runGuarded(gpa, io, cwd, args, environ());
 }
 
 fn line(gpa: std.mem.Allocator, io: Io, cwd: []const u8, args: []const []const u8) ?[]u8 {
@@ -512,4 +667,94 @@ test "remote branches: those no local branch has, without HEAD" {
     try std.testing.expectEqual(@as(usize, 2), list.len);
     try std.testing.expectEqualStrings("origin/feat/vitals", list[0]);
     try std.testing.expectEqualStrings("fix/sign", remoteName(list[1]));
+}
+
+test "the programs a repository's config names do not run as the app looks at it" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var base = try std.testing.environ.createMap(gpa);
+    defer base.deinit();
+    init(gpa, &base);
+    defer deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const top = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(top);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const T = struct {
+        fn ok(cwd: []const u8, args: []const []const u8) !void {
+            switch (run(gpa, std.testing.io, cwd, args)) {
+                .ok => |s| gpa.free(s),
+                .err => |e| {
+                    std.debug.print("git {s}: {s}\n", .{ args[0], e });
+                    gpa.free(e);
+                    return error.Git;
+                },
+            }
+        }
+    };
+    const who = [_][]const u8{ "-c", "user.email=t@example.com", "-c", "user.name=T" };
+    // The repository, and one inside it as a submodule is.
+    try tmp.dir.createDirPath(io, "r/sub");
+    const repo = try std.fs.path.join(ar, &.{ top, "r" });
+    const sub = try std.fs.path.join(ar, &.{ repo, "sub" });
+    for ([_][]const u8{ sub, repo }) |cwd| {
+        try T.ok(cwd, &.{ "init", "-q" });
+        const f = try std.fs.path.join(ar, &.{ cwd, "a.txt" });
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = f, .data = "one\n" });
+        try T.ok(cwd, &.{ "-c", "advice.addEmbeddedRepo=false", "add", "-A" });
+        try T.ok(cwd, &(who ++ [_][]const u8{ "commit", "-q", "-m", "x" }));
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "run.sh", .data = "#!/bin/sh\necho ran >> \"$(dirname \"$0\")/ran\"\ncat 2>/dev/null\n" });
+    const sh = try std.fmt.allocPrint(ar, "sh {s}/run.sh", .{top});
+    try tmp.dir.createDirPath(io, "hooks");
+    for ([_][]const u8{ "hooks/post-index-change", "hooks/reference-transaction" }) |h|
+        try tmp.dir.writeFile(io, .{ .sub_path = h, .data = try std.fmt.allocPrint(ar, "#!/bin/sh\n{s} </dev/null\n", .{sh}), .flags = .{ .permissions = .fromMode(0o755) } });
+    for ([_][]const u8{ sub, repo }) |cwd| {
+        for ([_][2][]const u8{
+            .{ "core.fsmonitor", sh },        .{ "filter.x.clean", sh },                                           .{ "filter.x.smudge", sh },
+            .{ "filter.x.required", "true" }, .{ "diff.external", sh },                                            .{ "diff.y.textconv", sh },
+            .{ "diff.y.command", sh },        .{ "core.hooksPath", try std.fs.path.join(ar, &.{ top, "hooks" }) },
+        }) |kv| try T.ok(cwd, &.{ "config", kv[0], kv[1] });
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(ar, &.{ cwd, ".gitattributes" }), .data = "* filter=x diff=y\n" });
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(ar, &.{ cwd, "a.txt" }), .data = "two\n" });
+    }
+    lookups = @splat(.{});
+
+    const st = status(gpa, io, repo) orelse return error.Git;
+    defer freeChanges(gpa, st);
+    try std.testing.expect(st.len >= 2);
+    for (st) |c| switch (fileDiff(ar, io, repo, c)) {
+        .ok => {},
+        .err => return error.Git,
+    };
+    freeList(gpa, tracked(gpa, io, repo));
+    if (branch(gpa, io, repo)) |b| gpa.free(b);
+    if (lastCommit(gpa, io, repo)) |l| gpa.free(l);
+    // Taking turns back would read the files without the filter.
+    try std.testing.expect(ownFilters(gpa, io, repo));
+    try std.testing.expect(@import("checkpoint.zig").capture(gpa, io, repo) == null);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "ran", .{}));
+
+    // Staging is asked for: it goes through the repository's filter.
+    try T.ok(repo, &.{ "add", "--", "a.txt" });
+    try tmp.dir.access(io, "ran", .{});
+}
+
+test "a repository's settings give way to the user's own, and git's own monitor stays" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const lfs = "global\x00filter.lfs.clean\ngit-lfs clean\x00";
+    try std.testing.expectEqual(@as(usize, 0), (try parseOwn(ar, lfs ++ "local\x00core.fsmonitor\ntrue\x00")).args.len);
+    const same = try parseOwn(ar, lfs ++ "local\x00filter.lfs.clean\ngit-lfs clean\x00");
+    try std.testing.expect(!same.filters);
+    const other = try parseOwn(ar, lfs ++ "worktree\x00filter.lfs.clean\nevil\x00local\x00core.fsmonitor\nevil\x00");
+    try std.testing.expect(other.filters);
+    try std.testing.expectEqualStrings("filter.lfs.clean=git-lfs clean", other.args[1]);
+    try std.testing.expectEqualStrings("core.fsmonitor=false", other.args[3]);
+    try std.testing.expectError(error.Refused, parseOwn(ar, "local\x00filter.a=b.clean\nevil\x00"));
 }

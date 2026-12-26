@@ -110,6 +110,8 @@ pub fn capture(gpa: Allocator, io: Io, cwd: []const u8) ?Id {
     var lines = std.mem.tokenizeAny(u8, where, "\r\n");
     const top = lines.next() orelse return null;
     if (!sameDir(io, top, cwd)) return null;
+    // Files would be kept, and put back, without the filters they need.
+    if (git.ownFilters(gpa, io, cwd)) return null;
     const theirs = std.fs.path.resolve(ar, &.{ cwd, lines.next() orelse return null }) catch return null;
 
     const index = scratch(gpa, io, "index") catch return null;
@@ -222,7 +224,7 @@ pub fn keep(gpa: Allocator, io: Io, cwd: []const u8, session: []const u8, t: *Tu
 fn updateRefs(io: Io, cwd: []const u8, text: []const u8) void {
     const m = git.environ() orelse return;
     var child = std.process.spawn(io, .{
-        .argv = &.{ "git", "update-ref", "--stdin" },
+        .argv = &([_][]const u8{"git"} ++ git.no_hooks ++ [_][]const u8{ "update-ref", "--stdin" }),
         .cwd = .{ .path = cwd },
         .environ_map = m,
         .stdin = .pipe,
@@ -521,6 +523,7 @@ fn put(ar: Allocator, io: Io, cwd: []const u8, items: []const Item, files: *usiz
         rules = true;
         if (i.from == null) if (remove(ar, io, dir, i.path, files)) |e| return e;
     };
+    if (git.ownFilters(ar, io, cwd)) return "This repository has git filters of its own, which the app does not run";
     const index = scratch(ar, io, "index") catch return "Out of memory";
     defer Io.Dir.cwd().deleteFile(io, index) catch {};
     const spec = scratch(ar, io, "paths") catch return "Out of memory";

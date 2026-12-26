@@ -280,10 +280,13 @@ fn scheduledRows(a: *App, c: *ui.Context, s: *Session) bool {
         const hot = row.hovered();
         _ = row.hover(t.alpha_100);
         comp.icon(c, "clock", .{ .size = 13, .color = t.gray_900 });
-        ui.text(c, schedule.when(a, q.at), .{ .size = 12, .color = t.gray_700 });
+        if (q.missed)
+            ui.text(c, c.print("Missed {s}, the app was closed", .{schedule.when(a, q.at)}), .{ .size = 12, .color = t.amber_900 })
+        else
+            ui.text(c, schedule.when(a, q.at), .{ .size = 12, .color = t.gray_700 });
         const line = q.text[0 .. std.mem.indexOfScalar(u8, q.text, '\n') orelse q.text.len];
         clippedText(c, if (q.after_limit) "“continue”, after the limit resets" else if (line.len > 0) line else "Images");
-        if (hot and smallButton(c, "arrow-up", "Send now", "")) now = i;
+        if ((hot or q.missed) and smallButton(c, "arrow-up", "Send now", "")) now = i;
         if (smallButton(c, "x", "", "Cancel")) cancel = i;
         row.end();
     }

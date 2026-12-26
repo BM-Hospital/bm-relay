@@ -60,7 +60,9 @@ Thử không cần tài khoản: thêm agent giả `node tools/mock-acp.mjs`.
   files to before this" dưới lượt đó liệt kê file sẽ đổi (file bạn sửa sau
   agent được đánh dấu), và có Undo. Chỉ với thư mục là gốc một repo git; giữ
   30 ngày trong `refs/bm-relay/`, không hiện trong `git log`, không đụng tới
-  phần đã stage. File trên 20 MB và file git bỏ qua thì không khôi phục
+  phần đã stage. File trên 20 MB và file git bỏ qua thì không khôi phục;
+  repo có filter riêng trong `.git/config` (như git-crypt) thì không có
+  tính năng này
 - Command palette (Ctrl+K), chia đôi màn hình, lưu trữ và xóa session
 - Chuột phải session: mở thư mục dự án, hoặc mở Explorer tại file lịch sử
   của session (Claude Code, Codex)
@@ -79,8 +81,14 @@ Thử không cần tài khoản: thêm agent giả `node tools/mock-acp.mjs`.
 - Hết quota (Claude Code "You've hit your limit · resets 3pm", Codex "try
   again in 2 hours"): nút "Continue after reset" gửi "continue" một giây sau
   giờ reset; nút + có "Send in 30 minutes / 1 hour / 3 hours / tomorrow at
-  9:00" để hẹn giờ gửi bản nháp. Đang có lượt chạy thì tin hẹn vào hàng đợi;
-  tin hẹn chỉ giữ khi app còn mở
+  9:00" để hẹn giờ gửi bản nháp. Đang có lượt chạy thì tin hẹn vào hàng đợi.
+  Đóng app thì tin hẹn vẫn còn; tin đã lỡ giờ hiện "Missed…" chờ bạn bấm
+  Send now, không tự gửi
+- Mỗi session giữ bản nháp riêng, đóng app mở lại vẫn còn (trong
+  `state-drafts.json` cạnh file state). Ảnh dán vào thì không lưu
+- Git app tự chạy (trạng thái, diff…) không chạy chương trình do
+  `.git/config` của repo chỉ định (fsmonitor, filter, external diff, hook);
+  việc bạn bấm (stage, đổi nhánh, fetch) thì vẫn dùng như trong terminal
 - Fork: nút nhánh dưới câu trả lời mở session mới mang hội thoại đến đó;
   trên prompt cũ, "Edit in a new session" đưa prompt vào ô soạn của session
   mới, session gốc giữ nguyên

@@ -80,6 +80,8 @@ pub fn main(init: std.process.Init) !void {
     };
     defer a.deinit();
     a.store.load();
+    // Before the sessions are listed, which take theirs.
+    @import("app/drafts.zig").load(&a);
     // myzig's menus and controls draw the app's icons too.
     myzig.ui.app_icons.* = @import("design/icons.zig").find;
     // The colors before the window opens: its first frame is in them.
@@ -224,6 +226,7 @@ test {
     _ = @import("host/checkpoint_test.zig");
     _ = @import("app/rewind.zig");
     _ = @import("app/rewind_test.zig");
+    _ = @import("app/drafts_test.zig");
     _ = @import("views/agents_test.zig");
     _ = @import("model/results.zig");
     _ = @import("app/pins.zig");

@@ -27,6 +27,7 @@ pub fn view(a: *App, c: *ui.Context) void {
     if (a.anyRunning()) c.frameIn(1);
     // The settings file, written a moment after it changed, off this thread.
     if (a.store.tick()) |due| c.frameIn(due);
+    if (@import("../app/drafts.zig").tick(a)) |due| c.frameIn(due);
     turns.tick(a);
     @import("../app/rewind.zig").due(a);
     @import("../app/awake.zig").update(a);

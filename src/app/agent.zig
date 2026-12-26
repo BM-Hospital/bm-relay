@@ -856,6 +856,7 @@ pub fn pickModel(a: *App, agent_id: []const u8, model: []const u8) void {
         const title = a.gpa.dupe(u8, a.label(s)) catch null;
         const from = a.gpa.dupe(u8, a.agentName(s.agent)) catch null;
         @import("sessions.zig").newSessionIn(a, ws);
+        @import("drafts.zig").follow(a, s);
         if (carried != null and title != null and from != null and a.active != null and a.active.? != s) {
             const n = a.active.?;
             if (n.handoff) |h| h.deinit(a.gpa);

@@ -331,7 +331,7 @@ pub const Store = struct {
 
     /// The file written whole: into a file beside it, then put in its
     /// place, so a crash halfway leaves the last one.
-    fn writeFile(io: Io, path: []const u8, text: []const u8) void {
+    pub fn writeFile(io: Io, path: []const u8, text: []const u8) void {
         const cwd = std.Io.Dir.cwd();
         if (std.fs.path.dirname(path)) |dir| cwd.createDirPath(io, dir) catch {};
         var buf: [std.fs.max_path_bytes]u8 = undefined;

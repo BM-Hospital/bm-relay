@@ -15,7 +15,7 @@ pub const State = struct {
 pub fn wanted(a: *const App) bool {
     if (!a.store.data.stay_awake) return false;
     for (a.workspaces.items) |w| for (w.sessions.items) |s| {
-        if (s.scheduled.items.len > 0) return true;
+        if (@import("schedule.zig").next(s) != null) return true;
         if (s.thread.running() and s.permission == null) return true;
     };
     return false;

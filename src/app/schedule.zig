@@ -2,7 +2,9 @@
 //! "tomorrow at 9:00"), or "continue" once the agent's usage limit resets.
 //! Each waits in its session's `scheduled`, shown above the composer with
 //! Send now and ×, and goes when its time comes; into the queue, after
-//! the turn, when one runs. Kept while the app runs: quitting drops them.
+//! the turn, when one runs. Kept when the app closes (`drafts.zig`); one
+//! whose time passes meanwhile waits for the user to send it: the agent
+//! does not start on work, hours late, as the app opens.
 const std = @import("std");
 const app_mod = @import("app.zig");
 const state = @import("state.zig");
@@ -19,10 +21,15 @@ pub const after_reset_ms: i64 = 1000;
 
 /// Waits `text` (with `images`, taken) to send in `s` at `at`.
 pub fn add(a: *App, s: *Session, text: []const u8, images: []state.Attachment, at: i64, after_limit: bool) void {
+    put(a, s, text, images, at, after_limit, false);
+}
+
+/// As `add`, for one kept from before: `missed`, its time has passed.
+pub fn put(a: *App, s: *Session, text: []const u8, images: []state.Attachment, at: i64, after_limit: bool, missed: bool) void {
     const own = a.gpa.dupe(u8, text) catch return freeImages(a, images);
     var i: usize = 0;
     while (i < s.scheduled.items.len and s.scheduled.items[i].at <= at) i += 1;
-    s.scheduled.insert(a.gpa, i, .{ .text = own, .images = images, .at = at, .after_limit = after_limit }) catch {
+    s.scheduled.insert(a.gpa, i, .{ .text = own, .images = images, .at = at, .after_limit = after_limit, .missed = missed }) catch {
         a.gpa.free(own);
         return freeImages(a, images);
     };
@@ -78,8 +85,9 @@ pub fn sendNow(a: *App, s: *Session, i: usize) void {
 pub fn due(a: *App) void {
     const now = a.now();
     for (a.workspaces.items) |w| for (w.sessions.items) |s| {
-        while (s.scheduled.items.len > 0 and s.scheduled.items[0].at <= now) {
-            deliver(a, s, s.scheduled.orderedRemove(0));
+        while (next(s)) |i| {
+            if (s.scheduled.items[i].at > now) break;
+            deliver(a, s, s.scheduled.orderedRemove(i));
         }
     };
 }
@@ -91,11 +99,17 @@ fn deliver(a: *App, s: *Session, q: state.Scheduled) void {
     a.redraw();
 }
 
+/// The one of `s` that goes next, by itself.
+pub fn next(s: *const Session) ?usize {
+    for (s.scheduled.items, 0..) |q, i| if (!q.missed) return i;
+    return null;
+}
+
 /// The time the next one is due, if any.
 fn soonest(a: *App) ?i64 {
     var best: ?i64 = null;
-    for (a.workspaces.items) |w| for (w.sessions.items) |s| if (s.scheduled.items.len > 0) {
-        const at = s.scheduled.items[0].at;
+    for (a.workspaces.items) |w| for (w.sessions.items) |s| if (next(s)) |i| {
+        const at = s.scheduled.items[i].at;
         if (best == null or at < best.?) best = at;
     };
     return best;
