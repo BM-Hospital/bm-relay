@@ -426,6 +426,7 @@ fn opened(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
         .load => {
             s.takeReplay();
             s.thread.settle(a.now());
+            @import("rewind.zig").load(a, s);
             s.loaded = true;
             // Opened to read: at its newest turn.
             a.to_end = s.key;

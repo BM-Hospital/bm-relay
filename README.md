@@ -55,8 +55,12 @@ Thử không cần tài khoản: thêm agent giả `node tools/mock-acp.mjs`.
   nhiều file bằng nút +, kéo thả từ Explorer hoặc Ctrl+V file đã copy (ảnh
   gửi kèm, file khác gửi dạng `resource_link` để agent tự đọc)
 - Chọn model, chế độ phân quyền, mức suy nghĩ, context đã dùng
-- Chuyển nhánh git; bảng thay đổi (diff, stage, discard) và khôi phục file
-  theo lượt
+- Chuyển nhánh git; bảng thay đổi (diff, stage, discard)
+- Khôi phục file về trước bất kỳ lượt nào, kể cả sau khi đóng app: "Restore
+  files to before this" dưới lượt đó liệt kê file sẽ đổi (file bạn sửa sau
+  agent được đánh dấu), và có Undo. Chỉ với thư mục là gốc một repo git; giữ
+  30 ngày trong `refs/bm-relay/`, không hiện trong `git log`, không đụng tới
+  phần đã stage. File trên 20 MB và file git bỏ qua thì không khôi phục
 - Command palette (Ctrl+K), chia đôi màn hình, lưu trữ và xóa session
 - Chuột phải session: mở thư mục dự án, hoặc mở Explorer tại file lịch sử
   của session (Claude Code, Codex)
@@ -81,8 +85,11 @@ Thử không cần tài khoản: thêm agent giả `node tools/mock-acp.mjs`.
   trên prompt cũ, "Edit in a new session" đưa prompt vào ô soạn của session
   mới, session gốc giữ nguyên
 - ↑/↓ trong ô soạn trống gọi lại prompt đã gửi; Ctrl+1–9 mở session thứ N
-  của thư mục, Ctrl+Shift+[ / ] session trước/sau; chuột phải session →
+  của thư mục, Ctrl+Shift+[ / ] session trước/sau; Ctrl+J tới session đang
+  cần bạn (chờ trả lời, rồi bị lỗi, rồi vừa xong); chuột phải session →
   "Copy as Markdown" chép cả hội thoại
+- Máy không tự ngủ khi agent đang làm hoặc có tin hẹn giờ gửi; tắt được ở
+  Settings → Behaviour
 - Settings → Running agents: agent nào đang chạy, của session nào, bao nhiêu
   tiến trình, CPU, RAM; Stop tắt agent mà giữ lịch sử, tin nhắn sau tự bật
   lại. Tắt được agent chạy sẵn cho session kế tiếp ("Keep one agent ready")

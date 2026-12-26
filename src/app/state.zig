@@ -115,11 +115,6 @@ pub const Pending = struct {
     }
 };
 
-pub const Snap = struct {
-    before: []u8,
-    after: ?[]u8 = null,
-};
-
 pub const Tally = struct {
     before: []git.Change,
     from: usize,
@@ -203,7 +198,8 @@ pub const Session = struct {
     /// The calls the app allowed without asking (by a rule of `grants`, or
     /// as only reading): their steps carry a shield.
     allowed_ahead: std.StringHashMapUnmanaged(void) = .empty,
-    snap: ?Snap = null,
+    /// The files its turns found and left (`rewind`).
+    files: @import("rewind.zig").State = .{},
     /// Its turns as a virtual list (`ui.measuredList`): only those in view
     /// are built, however long it is. Beside: as the dimmed one shown there.
     rows: ui.MeasuredListState = .{},
@@ -285,7 +281,7 @@ pub const Session = struct {
         var ids = s.allowed_ahead.keyIterator();
         while (ids.next()) |k| gpa.free(k.*);
         s.allowed_ahead.deinit(gpa);
-        s.clearSnap();
+        s.files.deinit(gpa);
         gpa.destroy(s);
     }
 
@@ -321,14 +317,6 @@ pub const Session = struct {
     pub fn clearTally(s: *Session) void {
         if (s.tally) |t| git.freeChanges(s.gpa, t.before);
         s.tally = null;
-    }
-
-    pub fn clearSnap(s: *Session) void {
-        if (s.snap) |sn| {
-            s.gpa.free(sn.before);
-            if (sn.after) |x| s.gpa.free(x);
-        }
-        s.snap = null;
     }
 
     pub fn clearGrants(s: *Session) void {
@@ -518,6 +506,8 @@ pub const Dialog = union(enum) {
     delete_branch,
     /// Deleting the editor's chosen file or folder from disk.
     delete_file,
+    /// Putting files back as a turn found them: which, `App.restoring` says.
+    restore_files,
     /// Closing an editor tab with unsaved edits: which.
     discard_edits: usize,
 };

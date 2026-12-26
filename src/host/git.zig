@@ -1,13 +1,13 @@
 //! Git through its command line: the branch, what changed, diffs,
-//! staging, and the snapshot and restore behind "Restore this turn's
-//! files". Every function blocks: call them off the main thread.
+//! staging (what a turn changed: `checkpoint.zig`). Every function blocks:
+//! call them off the main thread.
 const std = @import("std");
 const Io = std.Io;
 
 /// The environment git runs with: the app's, with prompts off. Set once
 /// by `init`, then only read.
 var env: ?std.process.Environ.Map = null;
-var temp_dir: []const u8 = ".";
+pub var temp_dir: []const u8 = ".";
 
 pub fn init(gpa: std.mem.Allocator, base: *const std.process.Environ.Map) void {
     var m = base.clone(gpa) catch return;
@@ -16,6 +16,11 @@ pub fn init(gpa: std.mem.Allocator, base: *const std.process.Environ.Map) void {
     m.put("LC_ALL", "C") catch {};
     env = m;
     temp_dir = base.get("TEMP") orelse base.get("TMPDIR") orelse base.get("TMP") orelse "/tmp";
+}
+
+/// The environment, for a command run elsewhere.
+pub fn environ() ?*const std.process.Environ.Map {
+    return if (env) |*m| m else null;
 }
 
 pub fn deinit() void {
@@ -44,6 +49,15 @@ pub const DiffLine = struct {
 
 /// What a command printed, or why it failed.
 pub const Out = union(enum) { ok: []u8, err: []const u8 };
+
+/// `with`: what is set besides, for this run.
+pub fn runWith(gpa: std.mem.Allocator, io: Io, cwd: []const u8, args: []const []const u8, with: []const [2][]const u8) Out {
+    const base = if (env) |*m| m else return .{ .err = gpa.dupe(u8, "git is not set up") catch &.{} };
+    var m = base.clone(gpa) catch return .{ .err = gpa.dupe(u8, "Out of memory") catch &.{} };
+    defer m.deinit();
+    for (with) |kv| m.put(kv[0], kv[1]) catch {};
+    return runEnv(gpa, io, cwd, args, &m);
+}
 
 fn runEnv(gpa: std.mem.Allocator, io: Io, cwd: []const u8, args: []const []const u8, e: ?*const std.process.Environ.Map) Out {
     var argv: std.ArrayList([]const u8) = .empty;
@@ -199,114 +213,13 @@ pub fn freeList(gpa: std.mem.Allocator, list: []const []const u8) void {
 }
 
 // ---------------------------------------------------------------------------
-// Snapshots: the whole work tree as a git tree, written through an index
-// of its own so that the user's staging is never touched.
-
-fn scratchIndex(gpa: std.mem.Allocator, io: Io) ![]u8 {
-    const now = std.Io.Clock.real.now(io).toMicroseconds();
-    return std.fmt.allocPrint(gpa, "{s}{c}bm-relay-index-{d}", .{ temp_dir, std.fs.path.sep, now });
-}
-
-fn aside(gpa: std.mem.Allocator, io: Io, cwd: []const u8, index: []const u8, args: []const []const u8) Out {
-    const base = if (env) |*m| m else return .{ .err = gpa.dupe(u8, "git is not set up") catch &.{} };
-    var m = base.clone(gpa) catch return .{ .err = gpa.dupe(u8, "Out of memory") catch &.{} };
-    defer m.deinit();
-    m.put("GIT_INDEX_FILE", index) catch {};
-    return runEnv(gpa, io, cwd, args, &m);
-}
-
-fn sameDir(io: Io, a: []const u8, b: []const u8) bool {
-    var ba: [std.fs.max_path_bytes]u8 = undefined;
-    var bb: [std.fs.max_path_bytes]u8 = undefined;
-    const ra = std.Io.Dir.cwd().realPathFile(io, a, &ba) catch return false;
-    const rb = std.Io.Dir.cwd().realPathFile(io, b, &bb) catch return false;
-    return std.ascii.eqlIgnoreCase(ba[0..ra], bb[0..rb]);
-}
-
-/// The work tree as a tree id, or null outside the top of a repository.
-pub fn snapshot(gpa: std.mem.Allocator, io: Io, cwd: []const u8) ?[]u8 {
-    const root = line(gpa, io, cwd, &.{ "rev-parse", "--show-toplevel" }) orelse return null;
-    defer gpa.free(root);
-    if (!sameDir(io, root, cwd)) return null;
-    const index = scratchIndex(gpa, io) catch return null;
-    defer {
-        std.Io.Dir.cwd().deleteFile(io, index) catch {};
-        gpa.free(index);
-    }
-    switch (aside(gpa, io, cwd, index, &.{ "read-tree", "HEAD" })) {
-        .ok => |s| gpa.free(s),
-        .err => |e| gpa.free(e),
-    }
-    switch (aside(gpa, io, cwd, index, &.{ "add", "-A" })) {
-        .ok => |s| gpa.free(s),
-        .err => |e| {
-            gpa.free(e);
-            return null;
-        },
-    }
-    return switch (aside(gpa, io, cwd, index, &.{"write-tree"})) {
-        .ok => |s| blk: {
-            defer gpa.free(s);
-            break :blk gpa.dupe(u8, std.mem.trim(u8, s, " \r\n\t")) catch null;
-        },
-        .err => |e| blk: {
-            gpa.free(e);
-            break :blk null;
-        },
-    };
-}
-
-/// Puts the files a turn changed back as they were before it: those it
-/// made are deleted, the rest checked out from `before`. Refuses when the
-/// tree is no longer as the turn left it. Returns an error message, or null.
-pub fn restore(gpa: std.mem.Allocator, io: Io, cwd: []const u8, before: []const u8, after: []const u8) ?[]const u8 {
-    const now = snapshot(gpa, io, cwd);
-    defer if (now) |n| gpa.free(n);
-    if (now == null or !std.mem.eql(u8, now.?, after))
-        return gpa.dupe(u8, "Files have changed since this turn ended, so nothing was restored.") catch null;
-    const listed = switch (run(gpa, io, cwd, &.{ "diff", "--name-status", "--no-renames", "-z", before, after })) {
-        .ok => |s| s,
-        .err => |e| return e,
-    };
-    defer gpa.free(listed);
-    var created: std.ArrayList([]const u8) = .empty;
-    defer created.deinit(gpa);
-    var changed: std.ArrayList([]const u8) = .empty;
-    defer changed.deinit(gpa);
-    var fields = std.mem.tokenizeScalar(u8, listed, 0);
-    while (fields.next()) |code| {
-        const path = fields.next() orelse break;
-        if (std.mem.eql(u8, code, "A")) created.append(gpa, path) catch {} else changed.append(gpa, path) catch {};
-    }
-    if (changed.items.len > 0) {
-        var args: std.ArrayList([]const u8) = .empty;
-        defer args.deinit(gpa);
-        args.appendSlice(gpa, &.{ "checkout", before, "--" }) catch {};
-        args.appendSlice(gpa, changed.items) catch {};
-        const index = scratchIndex(gpa, io) catch return null;
-        defer {
-            std.Io.Dir.cwd().deleteFile(io, index) catch {};
-            gpa.free(index);
-        }
-        switch (aside(gpa, io, cwd, index, args.items)) {
-            .ok => |s| gpa.free(s),
-            .err => |e| return e,
-        }
-    }
-    var dir = std.Io.Dir.cwd().openDir(io, cwd, .{}) catch return gpa.dupe(u8, "Could not open the folder") catch null;
-    defer dir.close(io);
-    for (created.items) |p| dir.deleteFile(io, p) catch |e| return std.fmt.allocPrint(gpa, "{s}: {s}", .{ p, @errorName(e) }) catch null;
-    return null;
-}
-
-// ---------------------------------------------------------------------------
 // Status and diffs.
 
-const Count = struct { path: []const u8, added: usize, removed: usize };
+pub const Count = struct { path: []const u8, added: usize, removed: usize };
 
 /// `git diff --numstat -z`: a rename is three fields, an empty path then
 /// the old and the new.
-fn parseNumstat(a: std.mem.Allocator, text: []const u8) []Count {
+pub fn parseNumstat(a: std.mem.Allocator, text: []const u8) []Count {
     var out: std.ArrayList(Count) = .empty;
     var fields = std.mem.splitScalar(u8, text, 0);
     while (fields.next()) |record| {

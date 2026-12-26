@@ -473,6 +473,7 @@ pub fn purgeArchived(a: *App, id: []const u8) void {
     const purge = @import("purge.zig");
     const rec = a.store.session(id) orelse return;
     const claude = purge.isClaude(a, rec.agent);
+    @import("rewind.zig").forget(a, rec.cwd, id);
     var buf: [64]u8 = undefined;
     const n = @min(id.len, buf.len);
     @memcpy(buf[0..n], id[0..n]);
@@ -505,6 +506,8 @@ pub fn deleteSession(a: *App, s: *Session) void {
         ask = s.conn;
         s.conn = null;
     }
+    // Its folder, not a worktree of its own that may be gone: they share refs.
+    if (id) |x| if (a.workspaceOf(s)) |w| @import("rewind.zig").forget(a, w.path, x);
     removeSession(a, s);
     if (id) |x| {
         deleteArchived(a, x);

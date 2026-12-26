@@ -9,6 +9,7 @@ const format = @import("../app/format.zig");
 const sessions = @import("../app/sessions.zig");
 const turns = @import("../app/turns.zig");
 const agent = @import("../app/agent.zig");
+const rewind = @import("../app/rewind.zig");
 const pickers = @import("../host/pickers.zig");
 const t = @import("../design/tokens.zig");
 const k = @import("../design/components.zig");
@@ -58,6 +59,7 @@ pub const Command = union(enum) {
     stop,
     restore,
     forget,
+    next_up,
     folder: usize,
     open: *Session,
 };
@@ -87,12 +89,13 @@ fn entries(a: *App, ar: std.mem.Allocator) []Entry {
             add(&list, ar, .{ .group = "This session", .icon = "trash", .label = "Delete this session", .command = .delete });
         }
         if (running) add(&list, ar, .{ .group = "This session", .icon = "x", .label = "Stop the running turn", .keys = "Esc", .command = .stop });
-        if (s.snap) |sn| if (sn.after != null and !running)
-            add(&list, ar, .{ .group = "This session", .icon = "copy", .label = "Restore this turn's files", .command = .restore });
+        if (rewind.can(s) and s.files.kept.items.len > 0)
+            add(&list, ar, .{ .group = "This session", .icon = "arrow.clockwise", .label = "Restore the last turn's files…", .command = .restore });
         if (s.grants.items.len > 0 and !running)
             add(&list, ar, .{ .group = "This session", .icon = "shield", .label = "Forget what this session may do without asking", .command = .forget });
     }
     add(&list, ar, .{ .group = "Commands", .icon = "compose", .label = "New session", .keys = ui.keys.label("⌘N"), .command = .new_session });
+    add(&list, ar, .{ .group = "Commands", .icon = "arrow-up", .label = "Next session that needs you", .keys = ui.keys.label("⌘J"), .command = .next_up });
     add(&list, ar, .{ .group = "Commands", .icon = "folder", .label = "Open folder", .keys = ui.keys.label("⌘O"), .command = .open_folder });
     add(&list, ar, .{ .group = "Commands", .icon = "panel-split", .label = if (a.changes != null) "Hide changes" else "Show changes", .keys = ui.keys.label("⌘\\"), .command = .changes });
     add(&list, ar, .{ .group = "Commands", .icon = "panel-left", .label = "Toggle the sidebar", .keys = ui.keys.label("⌘B"), .command = .sidebar });
@@ -144,7 +147,8 @@ fn run(a: *App, e: Entry) void {
         .changes => changes.toggle(a),
         .sidebar => a.sidebar_open = !a.sidebar_open,
         .stop => turns.stop(a),
-        .restore => turns.restoreTurn(a),
+        .restore => if (a.active) |s| if (s.files.kept.items.len > 0) rewind.ask(a, s, s.files.kept.items[s.files.kept.items.len - 1].index),
+        .next_up => @import("shell.zig").nextUp(a),
         .forget => if (a.active) |s| agent.reload(a, s),
         .rename => if (a.active) |s| dialogs.startRename(a, s),
         .remove => if (a.active) |s| dialogs.ask(a, .{ .remove = s }),

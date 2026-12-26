@@ -9,8 +9,8 @@
 //
 //   Settings → Agents → Add:  node tools/mock-acp.mjs
 import { createInterface } from 'node:readline';
-import { writeFileSync, readFileSync, existsSync, appendFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { writeFileSync, readFileSync, existsSync, appendFileSync, mkdirSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
@@ -88,6 +88,15 @@ async function prompt(id, { sessionId, prompt }) {
     return send({ id, result: { stopReason: 'end_turn' } });
   }
   if (process.env.MOCK_QUICK) {
+    // "write a.txt hello" and "delete a.txt" are done at once, a line each:
+    // what an agent quick to start does before anything else runs.
+    for (const line of said.split('\n')) {
+      const [, what, file, text] = /^(write|delete) (\S+) ?(.*)$/.exec(line) || [];
+      if (what === 'write') {
+        mkdirSync(dirname(join(s.cwd, file)), { recursive: true });
+        writeFileSync(join(s.cwd, file), text + '\n');
+      } else if (what === 'delete') unlinkSync(join(s.cwd, file));
+    }
     // A short answer, a little later: for tests of what comes around turns.
     await sleep(400);
     await stream(sessionId, 'agent_message_chunk', 'Done.');

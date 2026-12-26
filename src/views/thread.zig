@@ -23,6 +23,7 @@ const prompts = @import("prompts.zig");
 const composer = @import("composer.zig");
 const viewer = @import("viewer.zig");
 const orchestra = @import("../app/orchestra.zig");
+const rewind = @import("../app/rewind.zig");
 
 const App = app_mod.App;
 const Session = state.Session;
@@ -154,7 +155,7 @@ const Settled = struct {
 
 /// Everything a settled turn shows that can change. What only shows under
 /// the pointer (`promptActions`) needs none: it runs again there.
-fn shows(a: *App, s: *Session, index: usize, turn: *const Turn, width: f32) struct { u64, [5]usize, ?[]const u8, u64, bool, ui.Color, f32, f32, bool } {
+fn shows(a: *App, s: *Session, index: usize, turn: *const Turn, width: f32) struct { u64, [5]usize, ?[]const u8, u64, bool, ui.Color, f32, f32, bool, i64, bool } {
     var said: usize = 0;
     for (turn.items.items) |it| switch (it) {
         .text, .thought => |b| said += b.items.len,
@@ -173,11 +174,14 @@ fn shows(a: *App, s: *Session, index: usize, turn: *const Turn, width: f32) stru
         // Pictures are as wide as the column lets them.
         width,
         pins.has(a, s, index),
+        // The files it changed, and whether they can go back now.
+        if (s.files.at(index)) |k| k.at else 0,
+        rewind.can(s),
     };
 }
 
 /// What comes after the turns: loading, the approval and question cards,
-/// the error, the restore row.
+/// the error, what was put back.
 fn tail(a: *App, c: *ui.Context, s: *Session, dimmed: bool) void {
     const items = s.thread.turns.items;
     if (items.len == 0) {
@@ -194,7 +198,7 @@ fn tail(a: *App, c: *ui.Context, s: *Session, dimmed: bool) void {
     pausedRow(a, c, s);
     if (s.question(c.alloc())) |q| prompts.question(a, c, s, q.turn, q.q);
     if (s.err) |e| errorCard(a, c, s, e);
-    if (s.snap) |sn| if (sn.after != null and !s.thread.running()) restoreRow(a, c);
+    if (s.files.undo) |u| undoRow(a, c, s, u.files);
 }
 
 /// The tasks' reports that woke a lead, in place of a prompt: a line a
@@ -303,10 +307,26 @@ fn errorCard(a: *App, c: *ui.Context, s: *Session, e: []const u8) void {
     if (comp.textButton(c, "Dismiss")) s.setError(null);
 }
 
-fn restoreRow(a: *App, c: *ui.Context) void {
+/// Under a turn that changed files: how many (unless its card says so
+/// above), and going back to before it.
+fn filesRow(a: *App, c: *ui.Context, s: *Session, index: usize, said: bool) void {
+    const kept = s.files.at(index) orelse return;
+    const r = ui.div(c).row().gap(8).h(24).itemsCenter();
+    defer r.end();
+    if (!said) {
+        ui.text(c, c.print("{d} file{s} changed", .{ kept.files, if (kept.files == 1) "" else "s" }), .{ .size = 13, .color = t.gray_700 });
+        comp.stat(c, kept.added, kept.removed);
+    }
+    if (rewind.can(s) and comp.textButton(c, "Restore files to before this")) rewind.ask(a, s, index);
+}
+
+/// Files were put back: said, until the next prompt, with a way back.
+fn undoRow(a: *App, c: *ui.Context, s: *Session, files: usize) void {
     const r = ui.div(c).row().gap(8).itemsCenter();
     defer r.end();
-    if (comp.textButton(c, "Restore this turn's files")) turns.restoreTurn(a);
+    comp.icon(c, "check", .{ .size = 13, .color = t.green_900 });
+    ui.text(c, c.print("Restored {d} file{s}", .{ files, if (files == 1) "" else "s" }), .{ .size = 13, .color = t.gray_900 });
+    if (rewind.can(s) and comp.textButton(c, "Undo")) rewind.undo(a, s);
 }
 
 fn drawTurn(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, files: []const git.Change) void {
@@ -354,6 +374,7 @@ fn drawTurn(a: *App, c: *ui.Context, s: *Session, index: usize, turn: *Turn, fil
         if (!turn.running()) footer(a, c, s, index, turn, answer);
     }
     if (files.len > 0) timeline.filesCard(a, c, files);
+    filesRow(a, c, s, index, files.len > 0);
     if (turn.stop) |why| ui.text(c, why, .{ .size = 13, .color = t.gray_700, .wrap = true });
 }
 

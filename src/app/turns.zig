@@ -1,6 +1,5 @@
 //! Sending a prompt, steering a running turn, the queue, stopping,
-//! answering questions, and the snapshots behind "Restore this turn's
-//! files".
+//! answering questions. The files a turn changed: `rewind.zig`.
 const std = @import("std");
 const app_mod = @import("app.zig");
 const state = @import("state.zig");
@@ -11,6 +10,7 @@ const jobs = @import("../host/jobs.zig");
 const sessions = @import("sessions.zig");
 const agent = @import("agent.zig");
 
+const rewind = @import("rewind.zig");
 const App = app_mod.App;
 const Session = state.Session;
 const draft = @import("draft.zig");
@@ -45,7 +45,7 @@ pub fn submit(a: *App, text_in: []const u8) bool {
         return true;
     }
     if (!running) return startTurn(a, s, text, images);
-    if (images.len == 0 and text.len > 0 and text[0] != '/' and std.mem.eql(u8, s.agent, "fx")) {
+    if (images.len == 0 and text.len > 0 and text[0] != '/' and std.mem.eql(u8, s.agent, "fx") and s.files.held == null) {
         steer(a, s, text);
     } else {
         s.queue.append(a.gpa, .{ .text = a.gpa.dupe(u8, text) catch return false, .images = images }) catch return false;
@@ -68,7 +68,9 @@ pub fn sendNow(a: *App, s: *Session, i: usize) void {
         return a.redraw();
     }
     const plain = q.images.len == 0 and q.text.len > 0 and q.text[0] != '/';
-    if (plain and (s.caps.steers or std.mem.eql(u8, s.agent, "fx"))) {
+    // The running turn's own prompt has yet to go: this one after it.
+    if (s.files.held != null) return a.redraw();
+    if (plain and steers(s)) {
         const first = s.queue.orderedRemove(0);
         defer first.deinit(a.gpa);
         if (s.caps.steers) steerNow(a, s, first.text) else steer(a, s, first.text);
@@ -81,7 +83,7 @@ pub fn sendNow(a: *App, s: *Session, i: usize) void {
 /// Whether `s` takes a prompt into the turn that runs, rather than
 /// stopping it first.
 pub fn steers(s: *const Session) bool {
-    return s.caps.steers or std.mem.eql(u8, s.agent, "fx");
+    return s.files.held == null and (s.caps.steers or std.mem.eql(u8, s.agent, "fx"));
 }
 
 /// `_session/steering`, asked to leave an idle session to us: the prompt
@@ -326,8 +328,8 @@ fn startTurnAs(a: *App, s: *Session, text: []const u8, images: []state.Attachmen
     const prompt = expandSkill(a, s, text);
     defer if (prompt.ptr != text.ptr) a.gpa.free(prompt);
 
+    // Goes with the prompt, which may wait (`rewind.send`).
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
-    defer arena.deinit();
     const ar = arena.allocator();
     var blocks = std.json.Array.init(ar);
     // Another agent's conversation, switched from: ahead of the first
@@ -362,7 +364,7 @@ fn startTurnAs(a: *App, s: *Session, text: []const u8, images: []state.Attachmen
     if (prompt.len > 0) {
         var o: std.json.ObjectMap = .empty;
         o.put(ar, "type", .{ .string = "text" }) catch {};
-        o.put(ar, "text", .{ .string = prompt }) catch {};
+        o.put(ar, "text", .{ .string = ar.dupe(u8, prompt) catch "" }) catch {};
         blocks.append(.{ .object = o }) catch {};
     }
     for (images) |img| {
@@ -370,10 +372,10 @@ fn startTurnAs(a: *App, s: *Session, text: []const u8, images: []state.Attachmen
         if (img.isFile()) {
             // A link the agent reads (ACP's `resource_link`, which every
             // agent takes), not the file's bytes.
-            const uri = if (std.mem.startsWith(u8, img.path, "file:")) img.path else draft.fileUri(ar, img.path);
+            const uri = if (std.mem.startsWith(u8, img.path, "file:")) ar.dupe(u8, img.path) catch "" else draft.fileUri(ar, img.path);
             o.put(ar, "type", .{ .string = "resource_link" }) catch {};
             o.put(ar, "uri", .{ .string = uri }) catch {};
-            o.put(ar, "name", .{ .string = img.name }) catch {};
+            o.put(ar, "name", .{ .string = ar.dupe(u8, img.name) catch "" }) catch {};
             if (img.size > 0) o.put(ar, "size", .{ .integer = @intCast(img.size) }) catch {};
             blocks.append(.{ .object = o }) catch {};
             continue;
@@ -396,7 +398,6 @@ fn startTurnAs(a: *App, s: *Session, text: []const u8, images: []state.Attachmen
     for (images) |img| {
         if (img.isFile()) s.thread.keepFile(turn, img.name, img.path) else s.thread.keepImage(turn, img.mime, img.bytes);
     }
-    snapshot(a, s, false);
     if (s.tally == null) s.tally = .{ .before = git.cloneChanges(a.gpa, ws.status), .from = s.thread.turns.items.len - 1 };
     if (s.option("model")) |m| a.store.putSession(.{ .id = id, .agent = s.agent, .cwd = ws.path, .model = m.current, .updated = a.now() }) else a.store.putSession(.{ .id = id, .agent = s.agent, .cwd = ws.path, .updated = a.now() });
     // What it was started as, kept for when it opens again.
@@ -407,9 +408,15 @@ fn startTurnAs(a: *App, s: *Session, text: []const u8, images: []state.Attachmen
     s.setError(null);
     sessions.touched(a, s);
 
-    conn.request("session/prompt", .{ .sessionId = id, .prompt = json.Value{ .array = blocks } }, .{ .ctx = Op.make(a, s), .func = prompted });
+    rewind.send(a, s, conn, s.thread.turns.items.len - 1, prompt, arena, .{ .array = blocks });
+    @import("awake.zig").update(a);
     a.redraw();
     return true;
+}
+
+/// Sends the prompt of the turn that runs.
+pub fn request(a: *App, s: *Session, conn: *rpc.Conn, blocks: json.Value) void {
+    conn.request("session/prompt", .{ .sessionId = s.id orelse return, .prompt = blocks }, .{ .ctx = Op.make(a, s), .func = prompted });
 }
 
 /// The last turn's closing words when they are an agent saying it ran out
@@ -438,16 +445,21 @@ fn prompted(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
     const a = op.a;
     const s = a.byKey(op.key) orelse return;
     if (s.conn != conn and reply != .gone) return;
+    finished(a, s, reply);
+}
+
+/// The turn that runs is over, as `reply` says.
+pub fn finished(a: *App, s: *Session, reply: rpc.Reply) void {
     s.stopping = null;
     // Stopped here already: the agent's late answer changes nothing.
     if (!s.thread.running()) return;
-    var finished = false;
+    var whole = false;
     switch (reply) {
         .gone => if (s.thread.running()) s.thread.finish(.{ .stop = "cancelled" }, a.now()),
         .err => |e| s.thread.finish(.{ .err = e }, a.now()),
         .ok => |v| {
             const reason = json.strOr(v, "stopReason", "end_turn");
-            finished = std.mem.eql(u8, reason, "end_turn");
+            whole = std.mem.eql(u8, reason, "end_turn");
             s.thread.finish(.{ .stop = reason }, a.now());
         },
     }
@@ -462,7 +474,7 @@ fn prompted(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
         s.limit = limits.resetAt(said, now, @import("../host/clock.zig").offsetMinutes(now)) orelse 0;
     }
     a.notify(a.label(s), if (s.limit != null) "Usage limit reached" else if (reply == .err) "Stopped with an error" else "Done");
-    if (finished and !(a.page == .session and a.active == s)) s.unseen = true;
+    if ((whole or reply == .err) and !(a.page == .session and a.active == s)) s.unseen = true;
     s.clearPermission();
     defer @import("orchestra.zig").turnEnded(a, s, switch (reply) {
         .err => |e| .{ .failed = e },
@@ -475,12 +487,13 @@ fn prompted(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
     sessions.touched(a, s);
     if (s.id) |id| if (a.workspaceOf(s)) |ws| a.store.putSession(.{ .id = id, .agent = s.agent, .cwd = ws.path, .updated = s.updated });
     a.store.save();
-    snapshot(a, s, true);
-    if (finished or s.send_after_stop) {
+    rewind.ended(a, s);
+    if (whole or s.send_after_stop) {
         s.send_after_stop = false;
         _ = sendNext(a, s);
     }
     if (a.changes != null) @import("../views/changes.zig").refresh(a);
+    @import("awake.zig").update(a);
     a.redraw();
 }
 
@@ -495,6 +508,14 @@ pub fn stop(a: *App) void {
 /// the agent is put down (`forceStop`).
 pub fn stopIn(a: *App, s: *Session) void {
     if (!s.thread.running()) return;
+    // The agent has not had it yet: there is nothing to ask it to stop.
+    if (rewind.withhold(a, s)) {
+        var arena: std.heap.ArenaAllocator = .init(a.gpa);
+        defer arena.deinit();
+        var v: std.json.ObjectMap = .empty;
+        v.put(arena.allocator(), "stopReason", .{ .string = "cancelled" }) catch {};
+        return finished(a, s, .{ .ok = .{ .object = v } });
+    }
     if (s.stopping != null) return forceStop(a, s);
     const conn = s.conn orelse return forceStop(a, s);
     const id = s.id orelse return;
@@ -517,6 +538,9 @@ pub fn forceStop(a: *App, s: *Session) void {
     s.clearPermission();
     s.thread.stopCalls();
     s.thread.finish(.{ .stop = "cancelled" }, a.now());
+    _ = rewind.withhold(a, s);
+    rewind.ended(a, s);
+    @import("awake.zig").update(a);
     @import("orchestra.zig").turnEnded(a, s, .stopped);
     if (s.conn != null and s.caps.load and s.id != null) {
         if (s.conn) |c| c.stop();
@@ -581,101 +605,4 @@ pub fn editQueued(a: *App, s: *Session, i: usize) void {
 pub fn removeQueued(a: *App, s: *Session, i: usize) void {
     if (i >= s.queue.items.len) return;
     s.queue.orderedRemove(i).deinit(a.gpa);
-}
-
-// ---------------------------------------------------------------------------
-// Snapshots, off the main thread.
-
-const SnapJob = struct {
-    a: *App,
-    key: u64,
-    path: []u8,
-    ended: bool,
-    tree: ?[]u8 = null,
-};
-
-fn snapshot(a: *App, s: *Session, ended: bool) void {
-    const ws = a.workspaceOf(s) orelse return;
-    const job = a.gpa.create(SnapJob) catch return;
-    job.* = .{ .a = a, .key = s.key, .path = a.gpa.dupe(u8, ws.path) catch return a.gpa.destroy(job), .ended = ended };
-    jobs.spawn(SnapJob, job, snapWork, snapDone);
-}
-
-fn snapWork(j: *SnapJob) void {
-    j.tree = git.snapshot(j.a.gpa, j.a.io, j.path);
-}
-
-fn snapDone(j: *SnapJob) void {
-    const a = j.a;
-    defer {
-        a.gpa.free(j.path);
-        a.gpa.destroy(j);
-    }
-    const s = a.byKey(j.key) orelse {
-        if (j.tree) |t| a.gpa.free(t);
-        return;
-    };
-    const tree = j.tree orelse return s.clearSnap();
-    if (!j.ended) {
-        s.clearSnap();
-        s.snap = .{ .before = tree };
-    } else if (s.snap) |*sn| {
-        if (sn.after) |x| a.gpa.free(x);
-        // A turn that changed nothing has nothing to restore.
-        if (std.mem.eql(u8, sn.before, tree)) {
-            a.gpa.free(tree);
-            s.clearSnap();
-        } else sn.after = tree;
-    } else a.gpa.free(tree);
-    a.redraw();
-}
-
-const RestoreJob = struct {
-    a: *App,
-    key: u64,
-    path: []u8,
-    before: []u8,
-    after: []u8,
-    err: ?[]const u8 = null,
-};
-
-/// Puts the files the last turn changed back as they were.
-pub fn restoreTurn(a: *App) void {
-    const s = a.active orelse return;
-    const sn = s.snap orelse return;
-    const after = sn.after orelse return;
-    const ws = a.workspaceOf(s) orelse return;
-    const job = a.gpa.create(RestoreJob) catch return;
-    job.* = .{
-        .a = a,
-        .key = s.key,
-        .path = a.gpa.dupe(u8, ws.path) catch return,
-        .before = a.gpa.dupe(u8, sn.before) catch return,
-        .after = a.gpa.dupe(u8, after) catch return,
-    };
-    jobs.spawn(RestoreJob, job, restoreWork, restoreDone);
-}
-
-fn restoreWork(j: *RestoreJob) void {
-    j.err = git.restore(j.a.gpa, j.a.io, j.path, j.before, j.after);
-}
-
-fn restoreDone(j: *RestoreJob) void {
-    const a = j.a;
-    defer {
-        if (j.err) |e| a.gpa.free(e);
-        a.gpa.free(j.path);
-        a.gpa.free(j.before);
-        a.gpa.free(j.after);
-        a.gpa.destroy(j);
-    }
-    if (a.byKey(j.key)) |s| {
-        if (j.err) |e| s.setError(e) else {
-            s.clearSnap();
-            a.toast("Restored this turn's files");
-        }
-        if (a.workspaceOf(s)) |ws| sessions.refreshStatus(a, ws);
-    }
-    if (a.changes != null) @import("../views/changes.zig").refresh(a);
-    a.redraw();
 }
