@@ -17,6 +17,7 @@ pub fn draw(a: *App, c: *ui.Context) void {
     rows.pageTitle(c, "Storage", "What the agents keep of their sessions on this computer, and freeing it. The files sessions changed are never touched.");
     picker(a, c);
     const st = &a.storage;
+    defer st.away.shown = true;
     if (st.scan == null and !st.loading and st.err == null) storage.refresh(a);
     if (st.err) |e| {
         rows.note(c, e, true);

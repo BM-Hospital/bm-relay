@@ -78,7 +78,7 @@ pub fn connect(a: *App, s: *Session, ws: *Workspace, open: Open) void {
         return;
     }
     // An agent started ahead for this folder: its start is behind it.
-    const spare = if (s.cwd == null) take(a, s, ws, prof.command) else null;
+    const spare = if (s.cwd == null) take(a, s, ws, prof.command) orelse borrow(a, s, ws) else null;
     const conn = spare orelse switch (start(a, s.cwd orelse ws.path, prof.command)) {
         .conn => |c| c,
         .failed => |f| return s.setError(startFailed(a, prof.name, f.exe, f.err)),
@@ -228,15 +228,17 @@ fn initialized(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
 }
 
 /// The agent of `s` is up and greeted: its session is opened in it. And
-/// the next session's agent starts, ahead of it.
+/// the next session's agent starts, ahead of it; for a new session, only
+/// once something is written in it (`opened`): until then its own agent is
+/// the one that waits, and an older session opened takes that (`borrow`).
 fn greeted(a: *App, conn: *rpc.Conn, op: *Op, s: *Session) void {
     const ws = a.workspaceOf(s) orelse return op.free();
-    park(a, s.agent, ws);
     var arena: std.heap.ArenaAllocator = .init(a.gpa);
     defer arena.deinit();
     const servers = mcpServers(a, arena.allocator(), s);
     switch (op.open) {
         .load => {
+            park(a, s.agent, ws);
             const id = s.id orelse return op.free();
             if (!s.caps.load) {
                 op.free();
@@ -438,6 +440,7 @@ fn opened(ctx: ?*anyopaque, conn: *rpc.Conn, reply: rpc.Reply) void {
             // Kept in the store from its first prompt: an empty one is not listed.
             s.setId(id);
             applyDefaults(a, s);
+            if (a.workspaceOf(s)) |ws| park(a, s.agent, ws);
             // The prompt that asked for it.
             _ = turns.sendNext(a, s);
         },
@@ -748,23 +751,30 @@ pub fn putDown(a: *App, s: *Session) void {
     a.redraw();
 }
 
+/// Stops the agent of `s`, which does nothing: its turns stay, and opened
+/// again it resumes them. One nobody wrote in starts afresh.
+pub fn rest(a: *App, s: *Session) void {
+    const conn = s.conn orelse return;
+    agent_terms.gone(a, s);
+    conn.stop();
+    s.conn = null;
+    s.loaded = false;
+    s.rested = s.id != null;
+}
+
 /// Stops the agents of sessions nobody is looking at, that do nothing and
 /// can be loaded again: their turns replay when they are opened.
 pub fn restIdle(a: *App, keep: [2]?*Session) void {
     for (a.workspaces.items) |w| for (w.sessions.items) |s| {
         if (s == keep[0] or s == keep[1] or s == a.beside) continue;
-        if (s.conn) |conn| {
+        if (s.conn != null) {
             if (s.thread.running() or s.permission != null or s.tally != null or s.opening) continue;
             if (s.isEmpty() or s.id == null or !s.caps.load) continue;
             if (seen(a, s, state.warm)) continue;
             // A command it started still runs (a server, a watcher): the
             // agent stays, to read it and end it.
             if (agent_terms.running(a, s)) continue;
-            agent_terms.gone(a, s);
-            conn.stop();
-            s.conn = null;
-            s.loaded = false;
-            s.rested = true;
+            rest(a, s);
         }
         // Put down and not seen lately: its turns go too.
         if (s.rested and !seen(a, s, state.kept)) release(a, s);
@@ -993,6 +1003,27 @@ fn take(a: *App, s: *Session, ws: *Workspace, command: []const []const u8) ?*rpc
     a.spare = null;
     sp.free(a.gpa);
     return conn;
+}
+
+/// The agent of a session of `ws` nobody wrote in, nor looks at, now that
+/// of `s`: greeted, and with no session made in it yet. That session starts
+/// another when it is shown again.
+fn borrow(a: *App, s: *Session, ws: *Workspace) ?*rpc.Conn {
+    if (!a.spares or !a.store.data.keep_spare) return null;
+    for (ws.sessions.items) |x| {
+        if (x == s or x == a.active or x == a.beside or x.cwd != null) continue;
+        if (x.id != null or x.opening or !x.isEmpty() or x.queue.items.len > 0) continue;
+        if (!std.mem.eql(u8, x.agent, s.agent)) continue;
+        const conn = x.conn orelse continue;
+        x.conn = null;
+        // What it can do was read into the memory of `x`.
+        std.mem.swap(std.heap.ArenaAllocator, &x.caps_arena, &s.caps_arena);
+        s.caps = x.caps;
+        x.caps = .{};
+        _ = x.caps_arena.reset(.free_all);
+        return conn;
+    }
+    return null;
 }
 
 /// Stops the spare, if there is one.

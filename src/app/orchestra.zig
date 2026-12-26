@@ -766,7 +766,7 @@ fn ended(s: *const Session) bool {
 }
 
 /// Whether a task `s` handed out has yet to end.
-fn handedOn(a: *App, s: *const Session) bool {
+pub fn handedOn(a: *App, s: *const Session) bool {
     for (a.tasks.items) |t| if (t.parent == s.key and !t.finished()) return true;
     return false;
 }

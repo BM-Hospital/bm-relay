@@ -101,6 +101,8 @@ Thử không cần tài khoản: thêm agent giả `node tools/mock-acp.mjs`.
 - Settings → Running agents: agent nào đang chạy, của session nào, bao nhiêu
   tiến trình, CPU, RAM; Stop tắt agent mà giữ lịch sử, tin nhắn sau tự bật
   lại. Tắt được agent chạy sẵn cho session kế tiếp ("Keep one agent ready")
+- Session không xem tới 10 phút thì agent của nó tự tắt để trả RAM; mở lại là
+  nối tiếp. Session có lệnh, subagent hay hẹn giờ chạy nền thì giữ nguyên
 - Settings → Prompts: lưu prompt hay dùng, gõ `/tên` trong ô soạn để chèn;
   giới hạn được theo thư mục hoặc agent. Nút + → "Save as a prompt…" lưu
   bản nháp đang soạn

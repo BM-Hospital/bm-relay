@@ -16,6 +16,7 @@ const Workspace = state.Workspace;
 /// The rows; how many it drew (none: the tab's empty note shows).
 pub fn rows(a: *App, c: *ui.Context, w: *Workspace) usize {
     const h = &a.history;
+    defer h.away.shown = true;
     const agent_id = history.pick(a, w);
     if (!h.isFor(w, agent_id) and !h.loading) history.fetch(a, w, false);
     head(a, c, w, agent_id);
