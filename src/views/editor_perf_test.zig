@@ -4,6 +4,7 @@
 //! `zig build bench` (ReleaseSmall); the memory check runs in
 //! `zig build test` too.
 const std = @import("std");
+const budget = @import("perf_budget.zig");
 const myzig = @import("myzig");
 const ui = myzig.ui;
 const opts = @import("app_options");
@@ -91,7 +92,7 @@ const Times = struct {
         s.xs.append(std.testing.allocator, @as(f64, @floatFromInt(nowNs() - t0)) / 1e6) catch {};
     }
 
-    fn report(s: *Times, tester: *ui.Tester) void {
+    fn report(s: *Times, tester: *ui.Tester) !void {
         defer s.xs.deinit(std.testing.allocator);
         const xs = s.xs.items;
         std.mem.sort(f64, xs, {}, std.sort.asc(f64));
@@ -104,6 +105,7 @@ const Times = struct {
         std.debug.print("{s:<40} frames={d:>4} avg={d:>6.2}ms p50={d:>6.2} p95={d:>6.2} max={d:>6.2} | nodes={d} | >16ms={d}\n", .{
             s.name, xs.len, sum / @as(f64, @floatFromInt(xs.len)), xs[xs.len / 2], xs[@min(xs.len - 1, xs.len * 95 / 100)], xs[xs.len - 1], tester.ctx.stats.nodes, slow,
         });
+        try budget.check(s.name, xs[@min(xs.len - 1, xs.len * 95 / 100)]);
     }
 };
 
@@ -134,14 +136,14 @@ test "perf: the editor, a wide folder and a long file" {
         s.frame(&tester);
         std.debug.print("editor: open, first frame {d:.2} ms\n", .{@as(f64, @floatFromInt(nowNs() - t0)) / 1e6});
         for (0..60) |_| s.frame(&tester);
-        s.report(&tester);
+        try s.report(&tester);
     }
     const e = &a.editor.?;
     {
         var s: Times = .{ .name = "editor: 3000 files shown, idle" };
         e.setOpen(gpa, "many", true);
         for (0..60) |_| s.frame(&tester);
-        s.report(&tester);
+        try s.report(&tester);
     }
     {
         var s: Times = .{ .name = "editor: 3000 files, tree scrolled" };
@@ -149,7 +151,7 @@ test "perf: the editor, a wide folder and a long file" {
             tester.wheel(200, 500, -120);
             s.frame(&tester);
         }
-        s.report(&tester);
+        try s.report(&tester);
     }
     e.setOpen(gpa, "many", false);
     {
@@ -161,7 +163,7 @@ test "perf: the editor, a wide folder and a long file" {
     {
         var s: Times = .{ .name = "editor: 50 000 lines, idle" };
         for (0..60) |_| s.frame(&tester);
-        s.report(&tester);
+        try s.report(&tester);
     }
     {
         var s: Times = .{ .name = "editor: 50 000 lines, scrolled" };
@@ -169,7 +171,7 @@ test "perf: the editor, a wide folder and a long file" {
             tester.wheel(1200, 500, -400);
             s.frame(&tester);
         }
-        s.report(&tester);
+        try s.report(&tester);
     }
     {
         var s: Times = .{ .name = "editor: 50 000 lines, typed in" };
@@ -178,7 +180,7 @@ test "perf: the editor, a wide folder and a long file" {
             s.frame(&tester);
         }
         tester.ctx.input.chars = "";
-        s.report(&tester);
+        try s.report(&tester);
     }
     {
         const t0 = nowNs();

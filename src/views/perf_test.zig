@@ -3,6 +3,7 @@
 //! Run with `zig build bench` (ReleaseSmall, as shipped); `zig build test`
 //! skips them.
 const std = @import("std");
+const budget = @import("perf_budget.zig");
 const myzig = @import("myzig");
 const ui = myzig.ui;
 const opts = @import("app_options");
@@ -153,7 +154,7 @@ const Stats = struct {
         }
     }
 
-    fn report(st: *Stats) void {
+    fn report(st: *Stats) !void {
         defer st.total.deinit(std.testing.allocator);
         const xs = st.total.items;
         if (xs.len == 0) return;
@@ -168,6 +169,7 @@ const Stats = struct {
             st.apply / n,   st.nodes,                                st.passes,
             st.slow,        st.resets,
         });
+        try budget.check(st.name, xs[@min(xs.len - 1, xs.len * 95 / 100)]);
     }
 };
 
@@ -212,7 +214,7 @@ fn longSession(turns: usize, tools: usize) !void {
     {
         var st: Stats = .{ .name = try std.fmt.bufPrint(&label, "idle, {d} turns x {d} tools", .{ turns, tools }) };
         for (0..60) |_| frameTimed(&tester, &st, 0);
-        st.report();
+        try st.report();
     }
     startTurn(s);
     for (0..4) |_| tester.frame();
@@ -225,7 +227,7 @@ fn longSession(turns: usize, tools: usize) !void {
             const ap: f64 = @as(f64, @floatFromInt(nowNs() - t0)) / 1e6;
             frameTimed(&tester, &st, ap);
         }
-        st.report();
+        try st.report();
     }
     {
         var st: Stats = .{ .name = try std.fmt.bufPrint(&label, "answer streaming, {d} turns", .{turns}) };
@@ -239,7 +241,7 @@ fn longSession(turns: usize, tools: usize) !void {
                 frameTimed(&tester, &st, ap);
             }
         }
-        st.report();
+        try st.report();
     }
     {
         // Scrolled up into the history while the answer streams.
@@ -252,14 +254,14 @@ fn longSession(turns: usize, tools: usize) !void {
             s.thread.apply(.{ .text = answer[k..@min(answer.len, k + 12)] }, 0);
             frameTimed(&tester, &st, 0);
         }
-        st.report();
+        try st.report();
         var sw: Stats = .{ .name = try std.fmt.bufPrint(&label, "wheel through history, {d} turns", .{turns}) };
         for (0..80) |_| {
             tester.ctx.input.mouse = .{ .x = 1000, .y = 400 };
             _ = tester.ctx.applyScroll(120);
             frameTimed(&tester, &sw, 0);
         }
-        sw.report();
+        try sw.report();
     }
 }
 
@@ -303,7 +305,7 @@ fn manySessions(n: usize, turns: usize) !void {
         k += 12;
         if (k >= answer.len) k = 0;
     }
-    st.report();
+    try st.report();
 }
 
 test "perf: many sessions at once" {
@@ -350,7 +352,7 @@ fn listCases(turns: usize) !void {
             if (!tester.ctx.applyScroll(2400)) break;
             frameTimed(&tester, &st, 0);
         }
-        st.report();
+        try st.report();
     }
     {
         // The scroll bar dragged: a far place each frame.
@@ -361,7 +363,7 @@ fn listCases(turns: usize) !void {
             tester.ctx.scroll.put(gpa, list_id, rng.random().float(f32) * limit) catch {};
             frameTimed(&tester, &st, 0);
         }
-        st.report();
+        try st.report();
     }
     {
         // The sidebar dragged: the transcript's width changes every frame,
@@ -372,7 +374,7 @@ fn listCases(turns: usize) !void {
             a.store.data.sidebar_width = 240 + d * 3;
             frameTimed(&tester, &st, 0);
         }
-        st.report();
+        try st.report();
         var w2: Stats = .{ .name = try std.fmt.bufPrint(&label, "window resized each frame, {d} turns", .{turns}) };
         for (0..60) |i| {
             const d: f32 = @floatFromInt(i % 30);
@@ -380,7 +382,7 @@ fn listCases(turns: usize) !void {
             frameTimed(&tester, &w2, 0);
         }
         tester.resize(1600, 1000);
-        w2.report();
+        try w2.report();
     }
     {
         for (0..s.thread.turns.items.len) |i| s.expanded.put(a.gpa, i, {}) catch {};
@@ -393,7 +395,7 @@ fn listCases(turns: usize) !void {
             if (!tester.ctx.applyScroll(-600)) break;
             frameTimed(&tester, &st, 0);
         }
-        st.report();
+        try st.report();
     }
     {
         // One turn of 300 calls, its log open, its answer long.
@@ -412,7 +414,7 @@ fn listCases(turns: usize) !void {
             if (!tester.ctx.applyScroll(400)) break;
             frameTimed(&tester, &st, 0);
         }
-        st.report();
+        try st.report();
         a.active = s;
     }
     {
@@ -427,14 +429,14 @@ fn listCases(turns: usize) !void {
         for (0..4) |_| tester.frame();
         var st: Stats = .{ .name = "sidebar of 300 sessions, idle" };
         for (0..60) |_| frameTimed(&tester, &st, 0);
-        st.report();
+        try st.report();
         var sw: Stats = .{ .name = "sidebar of 300 sessions, wheel" };
         for (0..80) |_| {
             tester.ctx.input.mouse = .{ .x = 120, .y = 500 };
             _ = tester.ctx.applyScroll(-120);
             frameTimed(&tester, &sw, 0);
         }
-        sw.report();
+        try sw.report();
     }
 }
 
@@ -529,7 +531,7 @@ test "perf: a recorded session replayed" {
         s.thread.settle(1);
         s.loaded = true;
         const all: f64 = @as(f64, @floatFromInt(nowNs() - t0)) / 1e6;
-        st.report();
+        try st.report();
         var sum: f64 = 0;
         for (times) |x| sum += x;
         std.debug.print("  load total {d:.0} ms (handling lines {d:.0} ms), {d} turns; slowest lines:\n", .{ all, sum, s.thread.turns.items.len });
@@ -537,7 +539,7 @@ test "perf: a recorded session replayed" {
 
         var idle: Stats = .{ .name = "loaded, idle at the end" };
         for (0..60) |_| frameTimed(&tester, &idle, 0);
-        idle.report();
+        try idle.report();
         var sw: Stats = .{ .name = "loaded, wheel up through all of it" };
         var n: usize = 0;
         while (n < 3000) : (n += 1) {
@@ -545,7 +547,7 @@ test "perf: a recorded session replayed" {
             if (!tester.ctx.applyScroll(240)) break;
             frameTimed(&tester, &sw, 0);
         }
-        sw.report();
+        try sw.report();
         // Every work log open, wheeled through again.
         for (0..s.thread.turns.items.len) |i| s.expanded.put(a.gpa, i, {}) catch {};
         var ex: Stats = .{ .name = "loaded, work logs open, wheel down" };
@@ -555,7 +557,7 @@ test "perf: a recorded session replayed" {
             if (!tester.ctx.applyScroll(-240)) break;
             frameTimed(&tester, &ex, 0);
         }
-        ex.report();
+        try ex.report();
     }
 
     // Eight long sessions loaded; the user goes from one to the next,
@@ -588,7 +590,7 @@ test "perf: a recorded session replayed" {
             }
             worst = @max(worst, sum);
         };
-        st.report();
+        try st.report();
         std.debug.print("  worst switch (3 frames): {d:.0} ms\n", .{worst});
         // Each read through once, then each again: pictures evicted for
         // the others' decode again.
@@ -604,7 +606,7 @@ test "perf: a recorded session replayed" {
                     frameTimed(&tester, &sw, 0);
                 }
             }
-            sw.report();
+            try sw.report();
         }
     }
 
@@ -632,7 +634,7 @@ test "perf: a recorded session replayed" {
             frameTimed(&tester, &st, ap);
         };
         const all: f64 = @as(f64, @floatFromInt(nowNs() - t0)) / 1e6;
-        st.report();
+        try st.report();
         std.debug.print("  {d} lines in {d:.0} ms\n", .{ rec.lines.len * n, all });
     }
 }
@@ -701,7 +703,7 @@ fn terminalFlood(turns: usize, per_frame: usize) !void {
         const ap: f64 = @as(f64, @floatFromInt(nowNs() - t0)) / 1e6;
         frameTimed(&tester, &st, ap);
     }
-    st.report();
+    try st.report();
 }
 
 test "perf: a terminal flooding under a session" {
