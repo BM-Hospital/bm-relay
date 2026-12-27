@@ -411,6 +411,11 @@ pub const Workspace = struct {
     pr_looking: bool = false,
     /// The repository's page on GitHub, when origin is there.
     repo: ?[]u8 = null,
+    /// A look at the folder (`sessions.refreshFolder`) is running, and
+    /// another was asked for meanwhile (with git's status when `again_status`).
+    looking: bool = false,
+    again: bool = false,
+    again_status: bool = false,
 
     pub fn create(gpa: std.mem.Allocator, path: []const u8) *Workspace {
         const w = gpa.create(Workspace) catch @panic("out of memory");

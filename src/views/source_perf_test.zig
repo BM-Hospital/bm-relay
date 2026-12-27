@@ -4,6 +4,7 @@
 //! wheeled through. And memory: big files and long sessions opened and
 //! closed, round after round. `zig build bench`.
 const std = @import("std");
+const budget = @import("perf_budget.zig");
 const myzig = @import("myzig");
 const ui = myzig.ui;
 const opts = @import("app_options");
@@ -41,7 +42,7 @@ const Times = struct {
         s.xs.append(std.testing.allocator, ms(t0)) catch {};
     }
 
-    fn report(s: *Times, tester: *ui.Tester) void {
+    fn report(s: *Times, tester: *ui.Tester) !void {
         defer s.xs.deinit(std.testing.allocator);
         const xs = s.xs.items;
         if (xs.len == 0) return;
@@ -55,6 +56,7 @@ const Times = struct {
         std.debug.print("{s:<46} frames={d:>4} avg={d:>6.2}ms p50={d:>6.2} p95={d:>6.2} max={d:>6.2} | nodes={d} | >16ms={d}\n", .{
             s.name, xs.len, sum / @as(f64, @floatFromInt(xs.len)), xs[xs.len / 2], xs[@min(xs.len - 1, xs.len * 95 / 100)], xs[xs.len - 1], tester.ctx.stats.nodes, slow,
         });
+        try budget.check(s.name, xs[@min(xs.len - 1, xs.len * 95 / 100)]);
     }
 };
 
@@ -108,7 +110,7 @@ test "perf: large sources in the editor" {
             tester.wheel(1200, 500, -400);
             s.frame(&tester);
         }
-        s.report(&tester);
+        try s.report(&tester);
     }
     {
         // The scroll bar dragged: a far line each frame.
@@ -118,7 +120,7 @@ test "perf: large sources in the editor" {
             e.current().?.code.goToLine(rng.random().intRangeAtMost(usize, 1, 80_000));
             s.frame(&tester);
         }
-        s.report(&tester);
+        try s.report(&tester);
     }
     {
         var s: Times = .{ .name = "source 80k: typing" };
@@ -127,7 +129,7 @@ test "perf: large sources in the editor" {
             s.frame(&tester);
         }
         tester.ctx.input.chars = "";
-        s.report(&tester);
+        try s.report(&tester);
     }
     {
         const o = e.current().?;
@@ -141,7 +143,7 @@ test "perf: large sources in the editor" {
             o.code.findNext(false);
             s.frame(&tester);
         }
-        s.report(&tester);
+        try s.report(&tester);
         o.code.closeBars();
     }
     {
@@ -156,7 +158,7 @@ test "perf: large sources in the editor" {
         std.debug.print("source: one line of {d:.1} MB opened, first frame {d:.1} ms\n", .{ @as(f64, @floatFromInt(e.current().?.code.area.doc.len())) / 1e6, ms(t0) });
         var s: Times = .{ .name = "one 1.3 MB line: idle" };
         for (0..60) |_| s.frame(&tester);
-        s.report(&tester);
+        try s.report(&tester);
         var w: Times = .{ .name = "one 1.3 MB line: scrolled sideways" };
         for (0..60) |_| {
             tester.ctx.input.mouse = .{ .x = 1200, .y = 300 };
@@ -165,14 +167,14 @@ test "perf: large sources in the editor" {
             tester.ctx.input.shift = false;
             w.frame(&tester);
         }
-        w.report(&tester);
+        try w.report(&tester);
         var ty: Times = .{ .name = "one 1.3 MB line: typing" };
         for (0..60) |_| {
             tester.ctx.input.chars = "x";
             ty.frame(&tester);
         }
         tester.ctx.input.chars = "";
-        ty.report(&tester);
+        try ty.report(&tester);
         a.store.data.editor_wrap = true;
         const t1 = nowNs();
         tester.frame();
@@ -182,7 +184,7 @@ test "perf: large sources in the editor" {
             tester.wheel(1200, 500, -400);
             wr.frame(&tester);
         }
-        wr.report(&tester);
+        try wr.report(&tester);
         a.store.data.editor_wrap = false;
     }
     ed.closeTab(a, 1);
@@ -250,7 +252,7 @@ fn transcriptCase(code: usize, out: usize, logs_open: bool) !void {
             if (!tester.ctx.applyScroll(300)) break;
             st.frame(&tester);
         }
-        st.report(&tester);
+        try st.report(&tester);
     }
     {
         var st: Times = .{ .name = try std.fmt.bufPrint(&label2, "  code {d}, log {d} {s}: fling down", .{ code, out, if (logs_open) "open" else "shut" }) };
@@ -260,7 +262,7 @@ fn transcriptCase(code: usize, out: usize, logs_open: bool) !void {
             if (!tester.ctx.applyScroll(-2400)) break;
             st.frame(&tester);
         }
-        st.report(&tester);
+        try st.report(&tester);
     }
     a.active = null;
 }

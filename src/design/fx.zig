@@ -163,6 +163,22 @@ pub const Snow = struct {
     wave: f32 = 0,
     /// The draft's length as last seen: longer, a key was typed; emptied, sent.
     len: usize = 0,
+    /// When the person last did something (a key, the pointer, the wheel),
+    /// and where the pointer was: the snow stops `idle_s` after.
+    active_at: f64 = 0,
+    mouse: ui.Point = .{ .x = -1, .y = -1 },
+
+    /// Whether the snow moves this frame: the window in front (`moving`),
+    /// and something done in the last `idle_s` or snow still thrown up. An
+    /// idle window otherwise drew 24 frames a second for ever, as Winc's
+    /// caret stops blinking after the same while.
+    pub fn awake(s: *Snow, in: *const ui.Input, now: f64, moving: bool) bool {
+        const acted = in.pressed or in.released or in.scroll.x != 0 or in.scroll.y != 0 or in.key != null or
+            in.key_down != null or in.chars.len > 0 or in.mouse.x != s.mouse.x or in.mouse.y != s.mouse.y;
+        s.mouse = in.mouse;
+        if (acted or s.busy() or s.active_at == 0) s.active_at = now;
+        return moving and now - s.active_at < idle_s;
+    }
 
     fn flake(s: *Snow, w: f32, anywhere: bool) Flake {
         const depth = 0.45 + rand(&s.seed) * 0.55;
@@ -450,10 +466,11 @@ fn drawFalling(f: Falling, p: *ui.Painter) void {
 
 /// The snow over and on a card `w` by `h` points: put it after the card,
 /// in a box placed `snow_h` above the card's top, as wide as it. It holds
-/// still, asking for no frames, unless `moving` (the window in front).
+/// still, asking for no frames, unless `moving` (the window in front) and
+/// the person did something in the last `idle_s` (`Snow.awake`).
 pub fn snow(c: *ui.Context, s: *Snow, w: f32, h: f32, moving: bool) void {
     if (w < 80 or h < 20) return;
-    if (moving) {
+    if (s.awake(&c.input, c.time, moving)) {
         s.step(w, c.time);
         c.frameIn(if (s.busy()) 1.0 / 40.0 else 1.0 / 24.0);
     } else s.last = c.time;
@@ -463,6 +480,24 @@ pub fn snow(c: *ui.Context, s: *Snow, w: f32, h: f32, moving: bool) void {
     const over = ui.div(c).absolute().offset(0, 0).w(w).h(snow_h);
     _ = ui.canvas(c, .{ .w = w, .h = snow_h }, .{}, Falling{ .s = s, .w = w, .dark = t.is_dark }, drawFalling);
     over.end();
+}
+
+/// Seconds without a key, the pointer or the wheel before the snow stops.
+const idle_s = 10;
+
+test "the snow stops 10 s after the last key or move, and behind other windows" {
+    var s: Snow = .{};
+    var in: ui.Input = .{ .mouse = .{ .x = 5, .y = 5 } };
+    try std.testing.expect(s.awake(&in, 1, true));
+    try std.testing.expect(!s.awake(&in, 1, false));
+    try std.testing.expect(s.awake(&in, 10.5, true));
+    try std.testing.expect(!s.awake(&in, 11.5, true));
+    in.chars = "a";
+    try std.testing.expect(s.awake(&in, 20, true));
+    in.chars = "";
+    try std.testing.expect(s.awake(&in, 29, true));
+    in.mouse.x = 6;
+    try std.testing.expect(s.awake(&in, 40, true));
 }
 
 test "a key throws a puff of snow, a draft sent more, and they settle" {
