@@ -110,9 +110,20 @@ fn alive(a: *App, w: *Workspace) bool {
     return false;
 }
 
+/// One look at a folder at a time: asked again while one runs, one more
+/// follows it. Each finished turn asked for one (branch, origin, skills,
+/// every tracked file, git's status), so agents ending turns together
+/// started as many processes at once, and an older look finishing last
+/// put back what it had read; Winc's git refresh runs the same way.
 fn startFolderJob(a: *App, w: *Workspace, with_status: bool) void {
+    if (w.looking) {
+        w.again = true;
+        w.again_status = w.again_status or with_status;
+        return;
+    }
     const job = a.gpa.create(FolderJob) catch return;
     job.* = .{ .a = a, .w = w, .path = a.gpa.dupe(u8, w.path) catch return a.gpa.destroy(job), .home = a.home, .arena = .init(a.gpa), .with_status = with_status };
+    w.looking = true;
     jobs.spawn(FolderJob, job, folderWork, folderDone);
 }
 
@@ -159,6 +170,13 @@ fn folderDone(j: *FolderJob) void {
         return;
     }
     const w = j.w;
+    w.looking = false;
+    defer if (w.again) {
+        w.again = false;
+        const st = w.again_status;
+        w.again_status = false;
+        startFolderJob(a, w, st);
+    };
     w.setBranch(j.branch);
     w.setRepo(j.repo);
     lookUpPr(a, w);
