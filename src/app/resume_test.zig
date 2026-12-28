@@ -3,7 +3,6 @@
 //! agent that will not resume it loads it, its turns replayed. Runs
 //! `tools/mock-acp.mjs` with node; skipped where node is not on PATH.
 const std = @import("std");
-const builtin = @import("builtin");
 const mainthread = @import("mainthread");
 const agent = @import("agent.zig");
 const turns = @import("turns.zig");
@@ -58,7 +57,6 @@ fn methods(dir: std.Io.Dir) ![]u8 {
 }
 
 fn opened(refuse: bool) !struct { log: []u8, prompts: [2][]const u8, turns: usize } {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
     mainthread.init() catch return error.SkipZigTest;
     var env = try std.testing.environ.createMap(gpa);
     defer env.deinit();
@@ -134,7 +132,6 @@ fn sentAndAnswered(s: *state.Session) bool {
 }
 
 test "a prompt sent while a new session's agent starts waits, then goes" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
     mainthread.init() catch return error.SkipZigTest;
     var env = try std.testing.environ.createMap(gpa);
     defer env.deinit();
@@ -199,7 +196,6 @@ fn tookIt(s: *state.Session) bool {
 }
 
 test "a new session takes the agent started ahead of it" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
     mainthread.init() catch return error.SkipZigTest;
     var env = try std.testing.environ.createMap(gpa);
     defer env.deinit();
@@ -268,7 +264,6 @@ fn spareGreeted(s: *state.Session) bool {
 var current: ?*App = null;
 
 test "a session whose turns were let go loads them again as it opens" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
     mainthread.init() catch return error.SkipZigTest;
     var env = try std.testing.environ.createMap(gpa);
     defer env.deinit();
@@ -327,7 +322,6 @@ fn answered(s: *state.Session) bool {
 }
 
 test "a command's output comes in pieces from an agent told the client takes them" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
     mainthread.init() catch return error.SkipZigTest;
     var env = try std.testing.environ.createMap(gpa);
     defer env.deinit();
@@ -404,7 +398,6 @@ fn steeringSession(a: *App, dir_path: []const u8, mock: []const u8, claude: bool
 }
 
 test "a queued prompt sent now joins the running turn where the agent steers" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
     mainthread.init() catch return error.SkipZigTest;
     var env = try std.testing.environ.createMap(gpa);
     defer env.deinit();
@@ -443,7 +436,6 @@ test "a queued prompt sent now joins the running turn where the agent steers" {
 }
 
 test "a queued prompt sent now stops the turn and goes where the agent cannot steer" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
     mainthread.init() catch return error.SkipZigTest;
     var env = try std.testing.environ.createMap(gpa);
     defer env.deinit();

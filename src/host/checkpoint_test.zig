@@ -21,6 +21,8 @@ pub const Repo = struct {
         r.path = try r.tmp.dir.realPathFileAlloc(io, ".", gpa);
         errdefer gpa.free(r.path);
         try r.sh(&.{ "init", "-q" });
+        // Git for Windows turns line ends into its own unless told not to.
+        try r.sh(&.{ "config", "core.autocrlf", "false" });
     }
 
     pub fn deinit(r: *Repo) void {
@@ -90,6 +92,9 @@ pub const Repo = struct {
     }
 };
 
+/// A name git would take for a pattern; Windows allows no `*` in one.
+const odd = if (@import("builtin").os.tag == .windows) "odd [1].txt" else "odd [1]*.txt";
+
 test "a file edited right after git add, as long as before, is captured as it is" {
     var r: Repo = undefined;
     try r.init();
@@ -118,7 +123,7 @@ test "turns go back file by file: what they did not touch stays, and undo brings
     try r.write("a.txt", "a0\n");
     try r.write("b.txt", "b0\n");
     try r.write("mine.txt", "m0\n");
-    try r.write("odd [1]*.txt", "o0\n");
+    try r.write(odd, "o0\n");
     try r.commit();
     // Staged by the user, and left so.
     try r.write("mine.txt", "m1\n");
@@ -130,7 +135,7 @@ test "turns go back file by file: what they did not touch stays, and undo brings
     const s0 = try r.capture();
     try r.write("a.txt", "a1\n");
     try r.write("deep/er/new.txt", "n1\n");
-    try r.write("odd [1]*.txt", "o1\n");
+    try r.write(odd, "o1\n");
     kept[0] = try r.turn(0, s0);
     // The user's, between the turns: the second does not touch it.
     try r.write("mine.txt", "m2\n");
@@ -138,7 +143,7 @@ test "turns go back file by file: what they did not touch stays, and undo brings
     const s1 = try r.capture();
     try r.write("a.txt", "a2\n");
     try r.write("b.txt", "b2\n");
-    try r.tmp.dir.deleteFile(io, "odd [1]*.txt");
+    try r.tmp.dir.deleteFile(io, odd);
     kept[1] = try r.turn(1, s1);
     // And after them: one the agent wrote, and one it did not.
     try r.write("a.txt", "a-user\n");
@@ -154,14 +159,14 @@ test "turns go back file by file: what they did not touch stays, and undo brings
         const after = try r.apply(p.items, p.now);
         try r.expect("a.txt", "a1\n");
         try r.expect("b.txt", "b-user\n");
-        try r.expect("odd [1]*.txt", "o1\n");
+        try r.expect(odd, "o1\n");
         try r.expect("deep/er/new.txt", "n1\n");
         try r.expect("mine.txt", "m3\n");
         const undo = cp.reversed(p.arena.allocator(), p.items, p.now);
         const again = try r.apply(undo, after);
         try std.testing.expect(again.eql(p.now));
         try r.expect("a.txt", "a-user\n");
-        try r.expect("odd [1]*.txt", null);
+        try r.expect(odd, null);
     }
     // Both: to before the first.
     var p = try r.back(&kept);
@@ -170,7 +175,7 @@ test "turns go back file by file: what they did not touch stays, and undo brings
     try r.expect("a.txt", "a0\n");
     // First touched by the second turn: as that found it, the user's edit in.
     try r.expect("b.txt", "b-user\n");
-    try r.expect("odd [1]*.txt", "o0\n");
+    try r.expect(odd, "o0\n");
     try r.expect("mine.txt", "m3\n");
     // The file made is gone, with the folders it leaves empty.
     try r.expect("deep/er/new.txt", null);

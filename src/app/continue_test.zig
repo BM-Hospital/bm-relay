@@ -2,7 +2,6 @@
 //! once it resets; or the conversation carried to another agent. Runs
 //! `tools/mock-acp.mjs` with node; skipped without it.
 const std = @import("std");
-const builtin = @import("builtin");
 const myzig = @import("myzig");
 const ui = myzig.ui;
 const mainthread = @import("mainthread");
@@ -86,7 +85,6 @@ pub const Setup = struct {
     tester: ui.Tester = undefined,
 
     pub fn init(st: *Setup) !void {
-        if (builtin.os.tag == .windows) return error.SkipZigTest;
         mainthread.init() catch return error.SkipZigTest;
         st.env = try std.testing.environ.createMap(gpa);
         errdefer st.env.deinit();

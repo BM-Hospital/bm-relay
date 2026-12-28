@@ -22,7 +22,7 @@ fn repo(st: *ct.Setup) !void {
     try ready(st);
     try write(st, ".gitignore", "log\n");
     try write(st, "a.txt", "a0\n");
-    for ([_][]const []const u8{ &.{ "init", "-q" }, &.{ "add", "-A" }, &.{ "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", "x" } }) |args| {
+    for ([_][]const []const u8{ &.{ "init", "-q" }, &.{ "config", "core.autocrlf", "false" }, &.{ "add", "-A" }, &.{ "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", "x" } }) |args| {
         switch (git.run(gpa, io, st.a.workspaces.items[0].path, args)) {
             .ok => |s| gpa.free(s),
             .err => |e| {

@@ -154,7 +154,15 @@ fn copyIndex(io: Io, from: []const u8, to: []const u8) void {
     const st = dir.statFile(io, from, .{}) catch return;
     dir.copyFile(from, dir, to, io, .{}) catch return dir.deleteFile(io, to) catch {};
     // Without its time it can't be trusted: git reads every file instead.
-    dir.setTimestamps(io, to, .{ .modify_timestamp = .{ .new = st.mtime } }) catch dir.deleteFile(io, to) catch {};
+    setTime(io, to, st.mtime) catch dir.deleteFile(io, to) catch {};
+}
+
+/// Through the file opened: by its path, Zig's `Dir.setTimestamps` is not
+/// written for Windows yet, and panics there, in a release build too.
+fn setTime(io: Io, path: []const u8, mtime: Io.Timestamp) !void {
+    const f = try Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
+    defer f.close(io);
+    try f.setTimestamps(io, .{ .modify_timestamp = .{ .new = mtime } });
 }
 
 /// The untracked files over `max_file`; null when git can't say.

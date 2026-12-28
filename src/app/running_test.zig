@@ -36,7 +36,8 @@ test "an agent stopped from its list keeps its turns, and the next message start
     }.measured);
     st.frames(1);
     try std.testing.expect(st.tester.containsText("Idle"));
-    try std.testing.expect(st.tester.containsText("1 process ·"));
+    // Windows gives a console program a host for its console.
+    try std.testing.expect(st.tester.containsText(if (@import("builtin").os.tag == .windows) "2 processes ·" else "1 process ·"));
     try st.tester.clickText("Stop");
     st.frames(2);
     try std.testing.expectEqual(@as(usize, 0), listed(&st));

@@ -83,7 +83,6 @@ const Setup = struct {
     env: std.process.Environ.Map,
 
     fn init(st: *Setup) !void {
-        if (builtin.os.tag == .windows) return error.SkipZigTest;
         mainthread.init() catch return error.SkipZigTest;
         terminal.library.load(gpa, io) catch return error.SkipZigTest;
         st.env = try std.testing.environ.createMap(gpa);
@@ -192,8 +191,8 @@ test "an agent kills its command; one the user opened stays in its tab once let 
     try until(st.s, answered);
     const log = try st.log();
     defer gpa.free(log);
-    // Killed: the signal's exit (128 + 9).
-    try has(log, "exit:137");
+    // Killed: the signal's exit (128 + 9); Windows has no signals.
+    try has(log, if (builtin.os.tag == .windows) "exit:1\n" else "exit:137");
     try has(log, "released:true");
     // Let go, it stays the user's, in its tab, until they close it.
     try std.testing.expectEqual(@as(usize, 1), st.a.terms.list.items.len);
