@@ -32,6 +32,7 @@ pub fn draw(a: *App, c: *ui.Context) void {
     const body = ui.div(c).column().grow().wFull().h(0).clip();
     defer body.end();
     terminal.view(c, x.term, .{ .padding = 8, .focus = focus });
+    x.hold();
 }
 
 fn bar(a: *App, c: *ui.Context) void {

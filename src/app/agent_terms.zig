@@ -207,6 +207,7 @@ fn create(a: *App, s: *Session, conn: *rpc.Conn, id: json.Value, params: ?json.V
     // Started now, at a size of its own: no tab sizes it yet. The command
     // line, kept by the terminal until then, is read here.
     t.resize(cols, rows, 8, 17);
+    x.hold();
     conn.respond(id, .{ .terminalId = g.id });
 }
 

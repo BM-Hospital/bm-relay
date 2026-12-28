@@ -11,6 +11,7 @@ const app_mod = @import("app.zig");
 const jobs = @import("../host/jobs.zig");
 pub const agent_terms = @import("agent_terms.zig");
 const shells = @import("shells.zig");
+const Job = if (builtin.os.tag == .windows) @import("../host/shell_job.zig").Job else void;
 
 const App = app_mod.App;
 
@@ -28,12 +29,18 @@ pub const Term = struct {
     agent: ?*agent_terms.Agent = null,
     /// Its program and arguments, kept until the program starts.
     argv: ?std.heap.ArenaAllocator = null,
+    /// Its shell with all it starts (Windows).
+    job: ?Job = null,
 
     pub fn destroy(x: *Term, gpa: std.mem.Allocator) void {
         // On Windows closing the console asks the shell to end, and one still
         // starting misses it: `destroy` then waited for it for ever, and the
         // window with it. Ended first, there is nothing to miss.
-        if (builtin.os.tag == .windows) x.term.kill();
+        if (builtin.os.tag == .windows) {
+            x.term.kill();
+            // Git's bash.exe started the one that is on the console.
+            if (x.job) |j| j.end(x.term.io);
+        }
         x.term.destroy();
         if (x.argv) |*m| m.deinit();
         if (x.agent) |g| g.destroy(gpa);
@@ -41,6 +48,13 @@ pub const Term = struct {
         gpa.free(x.folder);
         gpa.free(x.title);
         gpa.destroy(x);
+    }
+
+    /// Its program may just have started: from then on, what it starts is
+    /// known, to be ended with it.
+    pub fn hold(x: *Term) void {
+        if (builtin.os.tag != .windows or x.job != null) return;
+        if (x.term.pty) |*p| x.job = Job.hold(p.process, p.pid);
     }
 
     /// What its tab says: its title, else its folder.
